@@ -8,7 +8,10 @@ import SwiftUI
 /// room for them all, so its size is the size of everything it shows.
 @MainActor
 final class DeviceChrome: NSObject, NSPopoverDelegate {
-    enum Action { case close, minimize, screenshot, sendClipboard, record, rotateLeft, rotateRight, toggleFold, posture(PostureValue) }
+    enum Action {
+        case close, minimize, screenshot, sendClipboard, record, rotateLeft, rotateRight, toggleFold, toggleRemote
+        case posture(PostureValue)
+    }
 
     /// A device key went down (`true`) or up; the key is a W3C key name.
     var onKey: ((_ key: String, _ pressed: Bool) -> Void)?
@@ -61,6 +64,9 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
     /// A physical device: no rotate buttons (it turns when it is turned), a record button instead.
     private let physical: Bool
     private var recordButton: ToolbarButton?
+    /// A TV's button that shows and hides its remote.
+    private var remoteButton: ToolbarButton?
+    private let tv: Bool
     /// While recording: when it started, and the badge that shows for how long while the title bar is hidden.
     private var recordingSince: Date?
     private let recordBadge = GlassView(cornerRadius: 16)
@@ -72,12 +78,13 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
     /// The title bar's buttons that may be left out on a narrow device, in the order they go.
     private var droppableButtons: [[ToolbarButton]] = []
 
-    /// `foldable` adds the posture rail.
-    init(container: NSView, deviceName: String, subtitle: String, foldable: Bool = false, physical: Bool = false) {
+    /// `foldable` adds the posture rail, `tv` the button for the remote.
+    init(container: NSView, deviceName: String, subtitle: String, foldable: Bool = false, physical: Bool = false, tv: Bool = false) {
         self.container = container
         self.deviceName = deviceName
         self.foldable = foldable
         self.physical = physical
+        self.tv = tv
         super.init()
         if physical { bootLabel.stringValue = "正在连接…" }
         buildTitleBar(subtitle: subtitle)
@@ -118,12 +125,13 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         popover?.close()
     }
 
-    /// Places the bars in `box` around `device` (both in the container's coordinates): the title bar and the
-    /// pill as wide as the device, the rail beside it.
+    /// Places the bars in `box` around `device` (both in the container's coordinates): the title bar as wide
+    /// as its contents need, up to the device's width, and the pill centred over and under the device, the
+    /// rail beside it.
     func layout(device: CGRect, box: CGRect) {
         self.box = box
         self.device = device
-        fitTitleBar(width: device.width)
+        fitTitleBar(width: titleWidth)
         titleBar.frame = titleFrame(visible: titleVisible)
         pill.frame = CGRect(x: (device.midX - Self.pillWidth / 2).rounded(), y: box.minY, width: Self.pillWidth, height: Self.barHeight)
         let badgeWidth = ceil(recordLabel.intrinsicContentSize.width) + 30
@@ -256,6 +264,11 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
             recordButton = record
             titleButtons = [screenshot, record] + volume + [power]
             droppableButtons = [volume, [power], [record], [screenshot]]
+        } else if tv {
+            let remote = actionButton("av.remote", "遥控器", nil, .toggleRemote)
+            remoteButton = remote
+            titleButtons = [screenshot, remote] + rotate + volume + [power]
+            droppableButtons = [volume, [power], rotate, [screenshot], [remote]]
         } else {
             titleButtons = [screenshot] + rotate + volume + [power]
             droppableButtons = [volume, [power], rotate, [screenshot]]
@@ -274,7 +287,8 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         stack.spacing = 2
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 6)
         stack.setCustomSpacing(12, after: windowButtons)
-        stack.setCustomSpacing(8, after: labels)
+        // The rest of the gap is slack the labels' stack takes up (see `titleWidth`).
+        stack.setCustomSpacing(Self.minLabelGap, after: labels)
         titleBar.content.addSubview(stack)
         pin(stack, to: titleBar.content)
     }
@@ -413,7 +427,23 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         ])
     }
 
-    /// The bar is as wide as the device, so on a small one what does not fit is left out: first the name,
+    /// Labels wider than this are truncated rather than widen the bar.
+    private static let maxLabelWidth: CGFloat = 220
+    /// Between the device's name and the first button where the device is wide enough for it; on a narrow one
+    /// the gap shrinks to `minLabelGap` before the name is left out.
+    private static let labelGap: CGFloat = 72
+    private static let minLabelGap: CGFloat = 8
+
+    /// Room for every button and the device's name, but no more than the device is wide: a landscape TV need
+    /// not have a bar as long as the screen.
+    private var titleWidth: CGFloat {
+        let labels = min(Self.maxLabelWidth, ceil(titleLabels.map(\.intrinsicContentSize.width).max() ?? 0))
+        let buttons = CGFloat(titleButtons.count)
+        let wanted = 14 + WindowButtons.width + 12 + max(50, labels) + Self.labelGap + buttons * 32 + (buttons - 1) * 2 + 6
+        return min(device.width, ceil(wanted))
+    }
+
+    /// On a device narrower than the bar's contents what does not fit is left out: first the name,
     /// then the volume keys and power (also on the frame's side buttons and in the Device menu), then the
     /// rotate buttons, then screenshot. The window buttons and "More" always stay. The labels'
     /// stack stays as the flexible space that keeps the buttons at the trailing edge.
@@ -422,7 +452,7 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         var showsLabels = true
         func needed() -> CGFloat {
             let buttons = CGFloat(titleButtons.count - hidden.count)
-            return 14 + WindowButtons.width + 12 + (showsLabels ? 50 + 8 : 0) + buttons * 32 + (buttons - 1) * 2 + 6
+            return 14 + WindowButtons.width + 12 + (showsLabels ? 50 + Self.minLabelGap : 0) + buttons * 32 + (buttons - 1) * 2 + 6
         }
         if needed() > width { showsLabels = false }
         for group in droppableButtons where needed() > width { hidden += group }
@@ -451,14 +481,28 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         return button
     }
 
-    private func actionButton(_ symbol: String, _ label: String, _ shortcut: String, _ action: Action) -> ToolbarButton {
+    /// Marks the remote button while the remote shows.
+    func showRemoteState(_ shown: Bool) {
+        remoteButton?.isOn = shown
+        remoteButton?.toolTip = shown ? "隐藏遥控器" : "显示遥控器"
+    }
+
+    private func actionButton(_ symbol: String, _ label: String, _ shortcut: String?, _ action: Action) -> ToolbarButton {
         let button = ToolbarButton(symbol: symbol, label: label, shortcut: shortcut, size: 32)
         button.onPress = { [weak self] pressed in if !pressed { self?.onAction?(action) } }
         return button
     }
 
+    /// Where a bar narrower than the device is centred, in the container's coordinates: the pointer's x when
+    /// the bar last appeared, so it opens where the pointer is. Nil centres it over the device.
+    private var titleAnchorX: CGFloat?
+
     private func titleFrame(visible: Bool) -> CGRect {
-        CGRect(x: device.minX, y: box.maxY - Self.barHeight + (visible ? 0 : Self.revealOffset), width: device.width, height: Self.barHeight)
+        let width = titleWidth
+        let centre = titleAnchorX ?? device.midX
+        let x = min(max(centre - width / 2, device.minX), device.maxX - width).rounded()
+        return CGRect(x: x, y: box.maxY - Self.barHeight + (visible ? 0 : Self.revealOffset),
+                      width: width, height: Self.barHeight)
     }
 
     // MARK: - Hover
@@ -508,7 +552,14 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         titleVisible = visible
         recordBadge.isHidden = visible || recordingSince == nil
         // A hidden bar must not take clicks in the empty room it leaves.
-        if visible { titleBar.isHidden = false }
+        if visible {
+            // Comes in under the pointer, rising into place rather than also sliding sideways.
+            if let container, let window = container.window {
+                titleAnchorX = container.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil).x
+            }
+            titleBar.frame = titleFrame(visible: false)
+            titleBar.isHidden = false
+        }
         let target = titleFrame(visible: visible)
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = animated ? (visible ? 0.16 : 0.12) : 0
@@ -724,12 +775,16 @@ final class WindowButtons: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Background of a glass surface: dragging it moves the device window.
+/// Background of a glass surface: dragging it moves the window it is in (the device window, or a TV remote).
 final class DragView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        (window as? DeviceWindow)?.drag(with: event)
+        if let window = window as? DeviceWindow {
+            window.drag(with: event)
+        } else {
+            window?.performDrag(with: event)
+        }
     }
 }
 
@@ -778,7 +833,8 @@ final class ToolbarButton: NSView {
 
         let image = imageView
         image.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
+        // A small button (a TV remote's dock button) gets a symbol to match.
+        image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: size < 30 ? 11 : 15, weight: .regular)
         image.contentTintColor = .labelColor
         addSubview(image)
         image.translatesAutoresizingMaskIntoConstraints = false

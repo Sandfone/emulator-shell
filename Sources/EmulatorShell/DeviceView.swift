@@ -682,6 +682,9 @@ final class DeviceWindow: NSWindow {
 
     /// Called once a drag that moved the window ends.
     var onMoved: (() -> Void)?
+    /// Every 50 ms while a drag moves the window, and once more as it ends: the window server moves it, and
+    /// tells this app of the new place only now and then.
+    var onDragging: (() -> Void)?
     /// Called with `true` once a drag first brings the box's top against the top of the screen, and with
     /// `false` when that drag ends.
     var onScreenTopReached: ((Bool) -> Void)?
@@ -709,6 +712,7 @@ final class DeviceWindow: NSWindow {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 guard NSEvent.pressedMouseButtons & 1 == 0 else {
+                    self.onDragging?()
                     if !reachedTop, self.atScreenTop {
                         reachedTop = true
                         self.onScreenTopReached?(true)
@@ -717,6 +721,7 @@ final class DeviceWindow: NSWindow {
                 }
                 timer.invalidate()
                 self.dragEndTimer = nil
+                self.onDragging?()
                 if reachedTop { self.onScreenTopReached?(false) }
                 guard self.frame.origin != before else { return }
                 let fitted = Self.fitted(self.box, on: self.screen ?? NSScreen.main)

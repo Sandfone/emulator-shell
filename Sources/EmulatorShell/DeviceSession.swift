@@ -81,6 +81,13 @@ final class DeviceSession {
     private var deviceView: DeviceView?
     private var shell: DeviceShellView?
     private var chrome: DeviceChrome?
+    /// A TV's remote, while it shows (see `TvRemote`).
+    private var remote: TvRemotePanel?
+    private var remoteObserver: NSObjectProtocol?
+    /// The device window's moves and resizes, which a docked remote follows.
+    private var remoteObservers: [NSObjectProtocol] = []
+    /// An emulated TV, which gets a remote.
+    private var isTv: Bool { physical == nil && avd.isTv }
     /// The skin shown: a foldable's `closedSkin` while it is closed, otherwise `openSkin`.
     private var skin: DeviceSkin
     private let openSkin: DeviceSkin
@@ -222,6 +229,7 @@ final class DeviceSession {
         if physical != nil { return tearDown() }
         guard state == .booting || state == .running else { return }
         state = .stopping
+        remote?.orderOut(nil)
         window?.orderOut(nil)
         closeStreams()
         if let attached {
@@ -248,6 +256,7 @@ final class DeviceSession {
         let stopping = sessions.filter { $0.attached == nil && ($0.state == .booting || $0.state == .running) }
         for session in stopping {
             session.state = .stopping
+            session.remote?.orderOut(nil)
             session.window?.orderOut(nil)
             session.closeStreams()
         }
@@ -345,7 +354,7 @@ final class DeviceSession {
         window.makeFirstResponder(view)
 
         let chrome = DeviceChrome(container: shell, deviceName: avd.name, subtitle: subtitle(skin: skin), foldable: closedSkin != nil,
-                                  physical: physical != nil)
+                                  physical: physical != nil, tv: isTv)
         chrome.onKey = { [weak self] key, pressed in self?.sendKey(key, pressed: pressed) }
         chrome.onAction = { [weak self] action in self?.perform(action) }
         shell.chrome = chrome
@@ -375,6 +384,83 @@ final class DeviceSession {
         self.chrome = chrome
         deviceView = view
         shell.layoutSubtreeIfNeeded()
+
+        if isTv {
+            remoteObserver = NotificationCenter.default.addObserver(forName: TvRemote.changed, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateRemote() }
+            }
+            updateRemote()
+        }
+    }
+
+    /// Shows or hides the TV's remote, docked or free, as the global settings say.
+    ///
+    /// Docked, it is a child window of the device window, which takes it along when it moves, and is put
+    /// beside it again whenever the window moves or changes size, so that it changes sides as the room on the
+    /// screen does. Free, it is a window on its own that stays where it is.
+    private func updateRemote() {
+        guard let window else { return }
+        let shown = TvRemote.isShown
+        chrome?.showRemoteState(shown)
+        guard shown else {
+            if let panel = remote {
+                window.removeChildWindow(panel)
+                panel.orderOut(nil)
+            }
+            return
+        }
+        let panel = remote ?? makeRemote()
+        panel.setDocked(TvRemote.isDocked)
+        if TvRemote.isDocked {
+            if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
+            dockRemote()
+        } else if panel.parent != nil {
+            window.removeChildWindow(panel)
+        }
+        panel.orderFront(nil)
+    }
+
+    private func makeRemote() -> TvRemotePanel {
+        let panel = TvRemotePanel()
+        panel.onKey = { [weak self] key, pressed in self?.sendKey(key, pressed: pressed) }
+        panel.onToggleDock = { TvRemote.isDocked.toggle() }
+        panel.onDockedDrag = { [weak self] event in self?.window?.drag(with: event) }
+        panel.setReady(state == .running)
+        // Freed for the first time, it starts out beside the TV like a docked one.
+        if let window { panel.place(beside: window.box, on: window.screen) }
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+            remoteObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dockRemote() }
+            })
+        }
+        // A free remote is no child window, so bringing the TV forward would leave it behind.
+        remoteObservers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let remote = self?.remote, !remote.isDocked, remote.isVisible else { return }
+                remote.orderFront(nil)
+            }
+        })
+        window?.onDragging = { [weak self] in self?.dockRemote() }
+        remote = panel
+        return panel
+    }
+
+    /// Puts a docked remote beside the device window where it is now.
+    private func dockRemote() {
+        guard let window, let remote, remote.isDocked, remote.isVisible || remote.parent != nil else { return }
+        remote.place(beside: window.box, on: window.screen)
+    }
+
+    private func closeRemote() {
+        (remoteObservers + [remoteObserver].compactMap { $0 }).forEach(NotificationCenter.default.removeObserver)
+        remoteObservers = []
+        remoteObserver = nil
+        window?.onDragging = nil
+        if let remote {
+            window?.removeChildWindow(remote)
+            remote.close()
+        }
+        remote = nil
     }
 
     /// "API 37.1 · 1280 × 2856", from the system image folder name and the display size.
@@ -745,6 +831,7 @@ final class DeviceSession {
                 guard self.state == .booting else { return }
                 self.state = .running
                 self.chrome?.setReady(true)
+                self.remote?.setReady(true)
                 self.clipboard?.start()
             } catch is CancellationError {
             } catch {
@@ -803,6 +890,7 @@ final class DeviceSession {
         clipboard?.stop()
         client?.shutdown()
         chrome?.close()
+        closeRemote()
         shell?.stopTracking()
         window?.orderOut(nil)
         window?.close()
@@ -874,6 +962,18 @@ final class DeviceSession {
             if let code = AndroidKey.code(for: key) { physical.stream.injectKey(code, action: pressed ? .down : .up) }
             return
         }
+        if let code = TvRemotePanel.adbCode(key) {
+            // A key the emulator cannot send goes through adb, as one press when released.
+            guard !pressed, let serial else { return }
+            Task {
+                do {
+                    _ = try await Adb.shell("input keyevent \(code)", serial: serial)
+                } catch {
+                    Log.error("\(avd.id): key \(code): \(error)")
+                }
+            }
+            return
+        }
         enqueue { await $0.sendKey(key, type: pressed ? .keydown : .keyup) }
     }
 
@@ -885,6 +985,7 @@ final class DeviceSession {
         case .rotateLeft: rotate(by: 1)
         case .rotateRight: rotate(by: -1)
         case .toggleFold: toggleFold()
+        case .toggleRemote: TvRemote.isShown.toggle()
         case .record: physical.map { $0.store?.toggleRecording($0.id) }
         case .sendClipboard:
             guard let physical, let store = physical.store else { break }
@@ -901,6 +1002,7 @@ final class DeviceSession {
     func isAvailable(_ command: DeviceCommand) -> Bool {
         switch command {
         case .action(.toggleFold): return closedSkin != nil
+        case .action(.toggleRemote): return isTv
         // A phone turns when it is turned; recording is for phones for now.
         case .action(.rotateLeft), .action(.rotateRight): return physical == nil
         case .action(.record), .action(.sendClipboard): return physical != nil

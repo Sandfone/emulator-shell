@@ -310,6 +310,8 @@ struct Avd: Identifiable, Hashable {
     var deviceTypeId: String? { config["hw.device.name"] }
     var manufacturer: String { config["hw.device.manufacturer"] ?? "" }
     var sysdir: String? { config["image.sysdir.1"] }
+    /// An Android TV or Google TV device, by its system image.
+    var isTv: Bool { ((config["tag.id"] ?? "") + (sysdir ?? "")).contains("tv") }
     var isColdBoot: Bool { config["fastboot.forceColdBoot"] == "yes" }
     var isLandscape: Bool { config["hw.initialOrientation"] == "landscape" }
     /// See `HostPlatform`.
