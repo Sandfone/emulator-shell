@@ -695,34 +695,59 @@ private struct AvdFormSheet: View {
                         }
                     }
 
-                    DisclosureGroup("高级设置", isExpanded: $showAdvanced) {
-                        LabeledContent("内存") { numberField($form.ramMB, label: "内存", unit: "MB") }
-                        LabeledContent("内部存储") { numberField($form.dataGB, label: "内部存储", unit: "GB") }
-                        LabeledContent("SD 卡") { numberField($form.sdMB, label: "SD 卡", unit: "MB").disabled(form.isEdit) }
-                        Picker("图形", selection: $form.hostGpu) {
-                            Text("主机 GPU（推荐）").tag(true)
-                            Text("软件渲染").tag(false)
+                    // A plain disclosure button in the content column rather than a DisclosureGroup, which in a
+                    // columns form is laid out as a group of its own: its label went into the label column and
+                    // its rows into a second set of columns, and only its chevron took clicks.
+                    LabeledContent {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.25)) { showAdvanced.toggle() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .rotationEffect(.degrees(showAdvanced ? 90 : 0))
+                                Text("高级设置")
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                         }
-                        Picker("启动方式", selection: $form.coldBoot) {
-                            Text("快速启动（保存快照）").tag(false)
-                            Text("每次冷启动").tag(true)
+                        .buttonStyle(.plain)
+                    } label: {
+                        Text("")
+                    }
+
+                    if showAdvanced {
+                        // Each row slides down out of the button as the sheet grows, and back up into it.
+                        Group {
+                            LabeledContent("内存") { numberField($form.ramMB, label: "内存", unit: "MB") }
+                            LabeledContent("内部存储") { numberField($form.dataGB, label: "内部存储", unit: "GB") }
+                            LabeledContent("SD 卡") { numberField($form.sdMB, label: "SD 卡", unit: "MB").disabled(form.isEdit) }
+                            Picker("图形", selection: $form.hostGpu) {
+                                Text("主机 GPU（推荐）").tag(true)
+                                Text("软件渲染").tag(false)
+                            }
+                            Picker("启动方式", selection: $form.coldBoot) {
+                                Text("快速启动（保存快照）").tag(false)
+                                Text("每次冷启动").tag(true)
+                            }
+                            .pickerStyle(.radioGroup)
+                            Picker("后置摄像头", selection: $form.cameraBack) {
+                                Text("虚拟场景").tag("virtualscene")
+                                Text("模拟").tag("emulated")
+                                Text("Mac 摄像头").tag("webcam0")
+                                Text("无").tag("none")
+                            }
+                            Picker("前置摄像头", selection: $form.cameraFront) {
+                                Text("模拟").tag("emulated")
+                                Text("Mac 摄像头").tag("webcam0")
+                                Text("无").tag("none")
+                            }
+                            Picker("初始方向", selection: $form.landscape) {
+                                Text("竖屏").tag(false)
+                                Text("横屏").tag(true)
+                            }
                         }
-                        .pickerStyle(.radioGroup)
-                        Picker("后置摄像头", selection: $form.cameraBack) {
-                            Text("虚拟场景").tag("virtualscene")
-                            Text("模拟").tag("emulated")
-                            Text("Mac 摄像头").tag("webcam0")
-                            Text("无").tag("none")
-                        }
-                        Picker("前置摄像头", selection: $form.cameraFront) {
-                            Text("模拟").tag("emulated")
-                            Text("Mac 摄像头").tag("webcam0")
-                            Text("无").tag("none")
-                        }
-                        Picker("初始方向", selection: $form.landscape) {
-                            Text("竖屏").tag(false)
-                            Text("横屏").tag(true)
-                        }
+                        .transition(.opacity.combined(with: .offset(y: -16)))
                     }
                 }
                 .formStyle(.columns)
