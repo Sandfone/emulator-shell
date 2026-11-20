@@ -711,6 +711,7 @@ final class DeviceSession {
         self.clipboard = clipboard
         let controls = DeviceControls(client: client, avd: avd, clipboardSync: clipboard.isEnabled)
         controls.onClipboardSync = { [weak clipboard] on in clipboard?.isEnabled = on }
+        controls.serial = { [weak self] in self?.serial }
         if choosesAudio {
             controls.usesMicrophone = usesMicrophone
             controls.restartForMicrophone = { [weak self] on in

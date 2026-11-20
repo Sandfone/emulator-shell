@@ -7,7 +7,7 @@ struct MorePanel: View {
     @State private var page: Page?
 
     enum Page: String {
-        case location = "位置", battery = "电池", phone = "来电与短信", brightness = "亮度", snapshots = "快照", posture = "折叠姿态"
+        case location = "位置", network = "网络", battery = "电池", phone = "来电与短信", brightness = "亮度", snapshots = "快照", posture = "折叠姿态"
     }
 
     var body: some View {
@@ -29,6 +29,7 @@ struct MorePanel: View {
                 Group {
                     switch page {
                     case .location: LocationPage(controls: controls)
+                    case .network: NetworkPage(controls: controls)
                     case .battery: BatteryPage(controls: controls)
                     case .phone: PhonePage(controls: controls)
                     case .brightness: BrightnessPage(controls: controls)
@@ -88,6 +89,8 @@ struct MorePanel: View {
         let loaded = controls.loaded
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
             Tile(symbol: "location", title: "位置", status: loaded ? controls.locationSummary : "…") { open(.location) }
+            Tile(symbol: "network", title: "网络", status: controls.network.summary,
+                 isOn: controls.network.loaded && controls.network.speed != "full") { open(.network) }
             Tile(symbol: "battery.100percent.bolt", title: "电池", status: loaded ? controls.batterySummary : "…") { open(.battery) }
             Tile(symbol: "doc.on.clipboard", title: "剪贴板同步", status: controls.clipboardSync ? "已开启" : "已关闭", isOn: controls.clipboardSync) {
                 controls.clipboardSync.toggle()
@@ -240,6 +243,72 @@ private struct PhonePage: View {
                     .disabled(controls.smsText.isEmpty)
             }
         }
+    }
+}
+
+private struct NetworkPage: View {
+    @Bindable var controls: DeviceControls
+
+    var body: some View {
+        let network = controls.network
+        VStack(alignment: .leading, spacing: 10) {
+            Text("当前：" + (network.loaded ? (network.airplane ? "飞行模式" : network.transport?.rawValue ?? "未连接") : "正在读取…"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Toggle("飞行模式", isOn: Binding(get: { network.airplane }, set: { on in Task { await controls.setAirplaneMode(on) } }))
+            if let wifi = network.wifi {
+                Toggle("Wi‑Fi", isOn: Binding(get: { wifi }, set: { on in Task { await controls.setWifi(on) } }))
+            }
+            if let data = network.mobileData {
+                Toggle("移动数据", isOn: Binding(get: { data }, set: { on in Task { await controls.setMobileData(on) } }))
+            }
+            if let ethernet = network.ethernet {
+                Toggle("以太网", isOn: Binding(get: { ethernet }, set: { on in Task { await controls.setEthernet(on) } }))
+            } else if network.transport == .ethernet {
+                Text("这台设备经以太网联网，它的 Android 版本关不掉以太网，上面的开关断不开它。要模拟网络差，请调低下面的速度或加上延迟。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            profilePicker("速度", NetworkStatus.speeds, network.speed) { id in Task { await controls.setNetworkSpeed(id) } }
+            profilePicker("延迟", NetworkStatus.delays, network.delay) { id in Task { await controls.setNetworkDelay(id) } }
+            Text("速度和延迟由模拟器施加在设备的整条网络上，设备里看不出变化。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .task { await controls.refreshNetwork() }
+    }
+
+    private func profilePicker(_ title: String, _ profiles: [NetworkStatus.Profile], _ current: String?,
+                               _ choose: @escaping (String) -> Void) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Menu {
+                ForEach(profiles) { profile in
+                    Button {
+                        choose(profile.id)
+                    } label: {
+                        if profile.id == current {
+                            Label(menuLabel(profile), systemImage: "checkmark")
+                        } else {
+                            Text(menuLabel(profile))
+                        }
+                    }
+                }
+            } label: {
+                Text(profiles.first { $0.id == current }.map(menuLabel) ?? "自定义")
+            }
+            .fixedSize()
+        }
+    }
+
+    private func menuLabel(_ profile: NetworkStatus.Profile) -> String {
+        profile.detail.isEmpty || profile.id == "full" ? profile.name : "\(profile.name)（\(profile.detail)）"
     }
 }
 

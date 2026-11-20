@@ -58,6 +58,7 @@ final class DeviceControls {
     var phoneNumber = "6505551212"
     var smsText = ""
     var posture: PostureValue = .postureOpened
+    var network = NetworkStatus()
     var snapshots: [Snapshot] = []
     var newSnapshotName = ""
     var busy = false
@@ -73,6 +74,8 @@ final class DeviceControls {
     /// Set when switching the microphone means restarting the device, with or without the emulator's own
     /// audio (see `DeviceAudio`); called with whether it is to be on.
     @ObservationIgnored var restartForMicrophone: ((Bool) -> Void)?
+    /// The device's adb serial, once adb lists it; the network controls go through adb.
+    @ObservationIgnored var serial: () -> String? = { nil }
     @ObservationIgnored private let client: EmulatorClient
 
     init(client: EmulatorClient, avd: Avd, clipboardSync: Bool) {
@@ -101,6 +104,7 @@ final class DeviceControls {
         if restartForMicrophone == nil, let enabled = try? await client.usesHostMicrophone() { usesMicrophone = enabled }
         await refreshSnapshots()
         loaded = true
+        await refreshNetwork()
     }
 
     func refreshSnapshots() async {
