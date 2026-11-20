@@ -154,7 +154,7 @@ final class DeviceSession {
         try avd.checkRunsOnThisMac()
         self.avd = avd
         self.grpcPort = grpcPort
-        openSkin = try DeviceSkin.load(avd: avd)
+        openSkin = try DeviceSkin.load(avd: avd).croppedToBody()
         skin = openSkin
         closedSkin = Self.loadClosedSkin(avd: avd, openSkin: openSkin)
         showWindow(cascade: cascade)
@@ -168,7 +168,7 @@ final class DeviceSession {
         self.avd = avd
         grpcPort = port
         attached = running
-        openSkin = try DeviceSkin.load(avd: avd)
+        openSkin = try DeviceSkin.load(avd: avd).croppedToBody()
         skin = openSkin
         closedSkin = Self.loadClosedSkin(avd: avd, openSkin: openSkin)
         showWindow(cascade: cascade)
@@ -186,7 +186,7 @@ final class DeviceSession {
         ])
         grpcPort = 0
         physical = PhysicalLink(id: device.id, stream: stream, store: store, info: info, isWireless: device.isWireless)
-        openSkin = try DeviceSkin.load(avd: avd)
+        openSkin = try DeviceSkin.load(avd: avd).croppedToBody()
         skin = openSkin
         closedSkin = nil
         showWindow(cascade: cascade)

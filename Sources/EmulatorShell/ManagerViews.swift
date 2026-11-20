@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// The device manager window: AVDs grouped by category on the left, the selected one's details on the right.
@@ -491,7 +492,13 @@ struct SkinPreview {
 
     @MainActor static func load(_ folder: URL) -> SkinPreview? {
         if let cached = cache[folder] { return cached }
-        guard let geometry = SkinGeometry.read(folder), let frame = NSImage(contentsOf: geometry.frameURL) else { return nil }
+        guard let geometry = SkinGeometry.read(folder),
+              let source = CGImageSourceCreateWithURL(geometry.frameURL as CFURL, nil),
+              let artwork = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else { return nil }
+        let opened = DeviceSkin.openingScreen(
+            in: artwork, display: geometry.display.offsetBy(dx: -geometry.frameRect.minX, dy: -geometry.frameRect.minY))
+        let frame = NSImage(cgImage: opened, size: geometry.frameRect.size)
         let preview = SkinPreview(frame: frame, frameRect: geometry.frameRect, size: geometry.size, display: geometry.display, cornerRadius: geometry.cornerRadius)
         cache[folder] = preview
         return preview

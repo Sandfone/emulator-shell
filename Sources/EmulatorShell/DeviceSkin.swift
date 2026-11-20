@@ -22,14 +22,18 @@ struct DeviceSkin {
     /// The display's size in device pixels.
     let resolution: CGSize
 
-    /// The skin cut down to the device's outline. Some layouts leave room around it (a Pixel Fold's closed one
-    /// 59 pixels below), which would count when fitting the device on the screen.
+    /// The skin cut down to the device's outline, keeping two pixels around it for its anti-aliased edge. Many
+    /// layouts leave empty room around the device (a TV's 86 pixels above it, a Pixel Fold's closed one 59
+    /// below), which would count when fitting the device on the screen and push the bars around it away by
+    /// an amount that grows with the window.
     func croppedToBody() -> DeviceSkin {
-        guard body != CGRect(origin: .zero, size: size), let cropped = frame.cropping(to: body) else { return self }
-        let shift = { (rect: CGRect) in rect.offsetBy(dx: -body.minX, dy: -body.minY) }
-        return DeviceSkin(frame: cropped, screenClip: screenClip, size: body.size, display: shift(display),
+        let whole = CGRect(origin: .zero, size: size)
+        let area = body.insetBy(dx: -2, dy: -2).intersection(whole).integral
+        guard area != whole, let cropped = frame.cropping(to: area) else { return self }
+        let shift = { (rect: CGRect) in rect.offsetBy(dx: -area.minX, dy: -area.minY) }
+        return DeviceSkin(frame: cropped, screenClip: screenClip, size: area.size, display: shift(display),
                           sideButtons: sideButtons.map { SideButton(key: $0.key, label: $0.label, rect: shift($0.rect)) },
-                          body: CGRect(origin: .zero, size: body.size), resolution: resolution)
+                          body: shift(body), resolution: resolution)
     }
 
     /// The skin drawn `factor` times as large in skin pixels; the artwork is resampled when drawn. A foldable's
@@ -79,10 +83,11 @@ struct DeviceSkin {
 
         let display = CGRect(x: displayX, y: displayY, width: displayWidth, height: displayHeight)
         let skinSize = CGSize(width: skinWidth, height: skinHeight)
-        let background = try loadImage(folder.appendingPathComponent(frameName))
+        let artwork = try loadImage(folder.appendingPathComponent(frameName))
         // Like the emulator, the image keeps its own pixel size; stretching it to the layout size shifts the
         // frame's edge away from the mask's near the far corners.
-        let frameRect = Self.frameRect(layout: layout, main: mainLayout, image: CGSize(width: background.width, height: background.height))
+        let frameRect = Self.frameRect(layout: layout, main: mainLayout, image: CGSize(width: artwork.width, height: artwork.height))
+        let background = Self.openingScreen(in: artwork, display: display.offsetBy(dx: -frameRect.minX, dy: -frameRect.minY))
         let mask = try framePart["foreground"]?["mask"]?.text.map { try loadImage(folder.appendingPathComponent($0)) }
 
         // The mask draws the bezel's corners and the camera cutout over the display, partly repeating the
@@ -152,6 +157,22 @@ struct DeviceSkin {
             if let part = parts?[name], part["background"]?["image"] != nil { return (name, part) }
         }
         return nil
+    }
+
+    /// `image` with `display` (in the image's pixels, top-left origin) made transparent if the image is solid
+    /// there. Phone frames leave the screen open, but TV skins paint a whole television: the emulator draws the
+    /// screen over that, while here the frame is drawn over the screen and would hide it.
+    static func openingScreen(in image: CGImage, display: CGRect) -> CGImage {
+        let probe = render(CGSize(width: 1, height: 1)) { context in
+            context.draw(image, in: CGRect(x: -display.midX, y: -(CGFloat(image.height) - display.midY),
+                                           width: CGFloat(image.width), height: CGFloat(image.height)))
+        }
+        guard let pixel = try? RGBABuffer(image: probe, width: 1, height: 1), pixel.alpha(x: 0, y: 0) > 128 else { return image }
+        let size = CGSize(width: image.width, height: image.height)
+        return render(size) { context in
+            context.draw(image, in: CGRect(origin: .zero, size: size))
+            context.clear(CGRect(x: display.minX, y: size.height - display.maxY, width: display.width, height: display.height))
+        }
     }
 
     /// A dark rounded bezel around a display of the given pixel size, for devices without skin artwork.
