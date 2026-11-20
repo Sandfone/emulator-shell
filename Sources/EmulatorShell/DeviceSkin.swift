@@ -71,8 +71,8 @@ struct DeviceSkin {
               let devicePart = mainLayout.children.first(where: { $0.value["name"]?.text == "device" })?.value,
               let displayX = devicePart.number("x"),
               let displayY = devicePart.number("y"),
-              let portraitPart = layout["parts"]?["portrait"],
-              let frameName = portraitPart["background"]?["image"]?.text
+              let (_, framePart) = Self.framePart(layout: layout, main: mainLayout),
+              let frameName = framePart["background"]?["image"]?.text
         else {
             throw ShellError("unsupported layout in \(folder.path)")
         }
@@ -82,8 +82,8 @@ struct DeviceSkin {
         let background = try loadImage(folder.appendingPathComponent(frameName))
         // Like the emulator, the image keeps its own pixel size; stretching it to the layout size shifts the
         // frame's edge away from the mask's near the far corners.
-        let frameRect = Self.frameRect(layout: mainLayout, image: CGSize(width: background.width, height: background.height))
-        let mask = try portraitPart["foreground"]?["mask"]?.text.map { try loadImage(folder.appendingPathComponent($0)) }
+        let frameRect = Self.frameRect(layout: layout, main: mainLayout, image: CGSize(width: background.width, height: background.height))
+        let mask = try framePart["foreground"]?["mask"]?.text.map { try loadImage(folder.appendingPathComponent($0)) }
 
         // The mask draws the bezel's corners and the camera cutout over the display, partly repeating the
         // frame's edge. Drawn into the frame here, both are resampled together; as separate layers each is
@@ -137,9 +137,21 @@ struct DeviceSkin {
     /// Where the background image goes in skin pixels: at the layout's background part, at the image's
     /// own size. Some skins' images differ from the layout by a few pixels (Pixel 10 Pro: 1410 × 2968
     /// against a 1408 × 2965 layout), and Wear OS ones are smaller and offset.
-    static func frameRect(layout: LayoutNode, image: CGSize) -> CGRect {
-        let part = layout.children.first { $0.value["name"]?.text == "portrait" }?.value
+    static func frameRect(layout: LayoutNode, main: LayoutNode, image: CGSize) -> CGRect {
+        let name = framePart(layout: layout, main: main)?.name
+        let part = main.children.first { $0.value["name"]?.text == name }?.value
         return CGRect(origin: CGPoint(x: part?.number("x") ?? 0, y: part?.number("y") ?? 0), size: image)
+    }
+
+    /// The part holding the frame artwork: the one `main` places besides the display. Phones call it
+    /// `portrait`; TV and car skins, which only have a landscape layout, call it `landscape`.
+    static func framePart(layout: LayoutNode, main: LayoutNode) -> (name: String, part: LayoutNode)? {
+        let parts = layout["parts"]
+        let placed = main.children.compactMap { $0.value["name"]?.text }.filter { $0 != "device" }
+        for name in placed + ["portrait"] {
+            if let part = parts?[name], part["background"]?["image"] != nil { return (name, part) }
+        }
+        return nil
     }
 
     /// A dark rounded bezel around a display of the given pixel size, for devices without skin artwork.
@@ -363,7 +375,7 @@ struct SkinGeometry {
               let displayNode = layout["parts"]?["device"]?["display"],
               let main = layout["layouts"]?["portrait"] ?? layout["layouts"]?["landscape"],
               let device = main.children.first(where: { $0.value["name"]?.text == "device" })?.value,
-              let frameName = layout["parts"]?["portrait"]?["background"]?["image"]?.text,
+              let frameName = DeviceSkin.framePart(layout: layout, main: main)?.part["background"]?["image"]?.text,
               let width = main.number("width"), let height = main.number("height"),
               let source = CGImageSourceCreateWithURL(folder.appendingPathComponent(frameName) as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -372,7 +384,7 @@ struct SkinGeometry {
         else { return nil }
         return SkinGeometry(
             frameURL: folder.appendingPathComponent(frameName),
-            frameRect: DeviceSkin.frameRect(layout: main, image: CGSize(width: imageWidth, height: imageHeight)),
+            frameRect: DeviceSkin.frameRect(layout: layout, main: main, image: CGSize(width: imageWidth, height: imageHeight)),
             size: CGSize(width: width, height: height),
             display: CGRect(x: device.number("x") ?? 0, y: device.number("y") ?? 0,
                             width: displayNode.number("width") ?? 0, height: displayNode.number("height") ?? 0),
