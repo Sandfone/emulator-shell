@@ -71,9 +71,9 @@ sealed partial class ImagesDialog : ContentDialog
         var card = new Border
         {
             CornerRadius = new CornerRadius(8),
-            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderBrush = ThemeResources.Brush("CardStrokeColorDefaultBrush"),
             BorderThickness = new Thickness(1),
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
+            Background = ThemeResources.Brush("CardBackgroundFillColorDefaultBrush"),
             Child = table,
         };
         Content = new StackPanel
@@ -138,7 +138,7 @@ sealed partial class ImagesDialog : ContentDialog
                                                  && (showAllPlatforms || i.RunsHere));
         foreach (var image in visible)
         {
-            if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+            if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
             var row = Columns();
             row.Children.Add(new TextBlock { Text = image.ApiLabel, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
             var kind = new TextBlock { Text = image.KindLabel, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
@@ -169,11 +169,11 @@ sealed partial class ImagesDialog : ContentDialog
         {
             Padding = new Thickness(6, 2, 6, 2),
             CornerRadius = new CornerRadius(9),
-            Background = (Brush)Application.Current.Resources[image.RunsHere ? "AccentFillColorSelectedTextBackgroundBrush" : "ControlAltFillColorTertiaryBrush"],
+            Background = ThemeResources.Brush(image.RunsHere ? "AccentFillColorSelectedTextBackgroundBrush" : "ControlAltFillColorTertiaryBrush"),
             Child = new TextBlock
             {
                 Text = image.PlatformLabel, FontSize = 12, FontFamily = new FontFamily("Consolas"),
-                Foreground = image.RunsHere ? new SolidColorBrush(Microsoft.UI.Colors.White) : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+                Foreground = image.RunsHere ? new SolidColorBrush(Microsoft.UI.Colors.White) : ThemeResources.Brush("TextFillColorPrimaryBrush"),
             },
         });
         if (!image.RunsHere)

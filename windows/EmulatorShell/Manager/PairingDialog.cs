@@ -207,7 +207,7 @@ sealed partial class PairingDialog : ContentDialog
                 {
                     Width = 220, Height = 220, Padding = new Thickness(10), CornerRadius = new CornerRadius(12),
                     Background = new SolidColorBrush(Colors.White),
-                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"], BorderThickness = new Thickness(1),
+                    BorderBrush = ThemeResources.Brush("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1),
                     Child = new Image { Source = qrImage, Stretch = Stretch.Uniform },
                 },
                 waiting,
@@ -241,7 +241,7 @@ sealed partial class PairingDialog : ContentDialog
     private UIElement CodePage()
     {
         var list = new ListView { Height = 120, SelectionMode = ListViewSelectionMode.Single, BorderThickness = new Thickness(1),
-                                  BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"], CornerRadius = new CornerRadius(8) };
+                                  BorderBrush = ThemeResources.Brush("CardStrokeColorDefaultBrush"), CornerRadius = new CornerRadius(8) };
         foreach (var service in pairingServices)
         {
             var item = new ListViewItem

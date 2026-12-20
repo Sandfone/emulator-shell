@@ -579,8 +579,8 @@ sealed partial class ManagerWindow
     {
         Padding = new Thickness(12),
         CornerRadius = new CornerRadius(8),
-        Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-        BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+        Background = ThemeResources.Brush("CardBackgroundFillColorDefaultBrush"),
+        BorderBrush = ThemeResources.Brush("CardStrokeColorDefaultBrush"),
         BorderThickness = new Thickness(1),
         Child = child,
     };
@@ -688,8 +688,8 @@ sealed partial class ManagerWindow
         {
             Padding = new Thickness(14, 10, 14, 10),
             CornerRadius = new CornerRadius(12),
-            Background = (Brush)Application.Current.Resources["AcrylicInAppFillColorDefaultBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["SurfaceStrokeColorFlyoutBrush"],
+            Background = ThemeResources.Brush("AcrylicInAppFillColorDefaultBrush"),
+            BorderBrush = ThemeResources.Brush("SurfaceStrokeColorFlyoutBrush"),
             BorderThickness = new Thickness(1),
             Child = row,
         });

@@ -200,8 +200,8 @@ sealed class DeviceChrome
         recordBadge = new Border
         {
             CornerRadius = new CornerRadius(16),
-            Background = (Brush)Application.Current.Resources["AcrylicInAppFillColorDefaultBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["SurfaceStrokeColorFlyoutBrush"],
+            Background = ThemeResources.Brush("AcrylicInAppFillColorDefaultBrush"),
+            BorderBrush = ThemeResources.Brush("SurfaceStrokeColorFlyoutBrush"),
             BorderThickness = new Thickness(1),
             Child = recordLabel,
             Visibility = Visibility.Collapsed,
@@ -234,7 +234,7 @@ sealed class DeviceChrome
         pointerTimer.StartRepeating(TimeSpan.FromMilliseconds(40), PointerMoved);
     }
 
-    private static Brush Stroke => (Brush)Application.Current.Resources["SurfaceStrokeColorDefaultBrush"];
+    private static Brush Stroke => ThemeResources.Brush("SurfaceStrokeColorDefaultBrush");
 
     /// A rounded surface over the desktop for the bars. Dragging it, anywhere but on a button, moves the window,
     /// as on macOS; the buttons handle their own presses, so those do not reach it.
@@ -243,8 +243,8 @@ sealed class DeviceChrome
         var glass = new Border
         {
             CornerRadius = new CornerRadius(radius),
-            Background = (Brush)Application.Current.Resources["AcrylicInAppFillColorDefaultBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["SurfaceStrokeColorFlyoutBrush"],
+            Background = ThemeResources.Brush("AcrylicInAppFillColorDefaultBrush"),
+            BorderBrush = ThemeResources.Brush("SurfaceStrokeColorFlyoutBrush"),
             BorderThickness = new Thickness(1),
             Child = child,
         };

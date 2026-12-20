@@ -131,8 +131,8 @@ sealed partial class ManagerWindow : Window
 
         var detailCard = new Border
         {
-            Background = (Brush)Application.Current.Resources["LayerFillColorDefaultBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Background = ThemeResources.Brush("LayerFillColorDefaultBrush"),
+            BorderBrush = ThemeResources.Brush("CardStrokeColorDefaultBrush"),
             BorderThickness = new Thickness(1, 1, 0, 0),
             CornerRadius = new CornerRadius(8, 0, 0, 0),
             Child = new Grid { Children = { detail, toastHost } },
@@ -635,7 +635,7 @@ sealed partial class ManagerWindow : Window
         var table = new StackPanel();
         for (var i = 0; i < rows.Length; i++)
         {
-            if (i > 0) table.Children.Add(new Border { Height = 1, Margin = new Thickness(12, 0, 0, 0), Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+            if (i > 0) table.Children.Add(new Border { Height = 1, Margin = new Thickness(12, 0, 0, 0), Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
             var row = new Grid { Padding = new Thickness(12, 7, 12, 7), ColumnSpacing = 16 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -656,8 +656,8 @@ sealed partial class ManagerWindow : Window
                 new Border
                 {
                     CornerRadius = new CornerRadius(8),
-                    Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-                    BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                    Background = ThemeResources.Brush("CardBackgroundFillColorDefaultBrush"),
+                    BorderBrush = ThemeResources.Brush("CardStrokeColorDefaultBrush"),
                     BorderThickness = new Thickness(1),
                     Child = table,
                 },

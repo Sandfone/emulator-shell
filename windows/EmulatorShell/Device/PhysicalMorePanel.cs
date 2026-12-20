@@ -137,7 +137,7 @@ sealed partial class PhysicalMorePanel : UserControl
         quality.Children.Add(presets);
         root.Children.Add(quality);
 
-        root.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+        root.Children.Add(new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
         var notes = new StackPanel { Margin = new Thickness(4, 0, 4, 0), Spacing = 3 };
         void Note(string text) => notes.Children.Add(new TextBlock { Text = text, FontSize = 12, Opacity = 0.65, TextWrapping = TextWrapping.Wrap });
         Note("把 APK 拖到设备上即安装，其他文件存到手机的“下载”文件夹。按住 Alt 拖动是双指缩放。");

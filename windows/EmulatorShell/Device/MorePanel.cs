@@ -81,7 +81,7 @@ sealed partial class MorePanel : UserControl
             header.Children.Add(new TextBlock { Text = controls.DeviceName, FontSize = 12, Opacity = 0.65, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center });
             root.Children.Add(header);
             root.Children.Add(Tiles());
-            root.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+            root.Children.Add(new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
             // The emulator's own extended controls are Qt windows; a headless emulator has none.
             root.Children.Add(new StackPanel
             {
@@ -139,16 +139,16 @@ sealed partial class MorePanel : UserControl
 
     internal static Button Tile(string glyph, string title, string status, bool isOn, bool enabled, Action action)
     {
-        var accent = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        var accent = ThemeResources.Brush("AccentFillColorDefaultBrush");
         var circle = new Border
         {
             Width = 36,
             Height = 36,
             CornerRadius = new CornerRadius(18),
-            Background = isOn ? accent : (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+            Background = isOn ? accent : ThemeResources.Brush("SubtleFillColorSecondaryBrush"),
             Child = new FontIcon { Glyph = glyph, FontSize = 15 },
         };
-        if (isOn) ((FontIcon)circle.Child).Foreground = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"];
+        if (isOn) ((FontIcon)circle.Child).Foreground = ThemeResources.Brush("TextOnAccentFillColorPrimaryBrush");
         var button = new Button
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -286,7 +286,7 @@ sealed partial class MorePanel : UserControl
                     Orientation = Orientation.Horizontal, Spacing = 6,
                     Children = { Call("保持", PhoneCall.Types.Operation.PlaceCallOnHold), Call("恢复", PhoneCall.Types.Operation.TakeCallOffHold) },
                 },
-                new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] },
+                new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") },
                 new TextBlock { Text = "收到短信", Opacity = 0.65 },
                 sms,
                 send,
@@ -331,12 +331,12 @@ sealed partial class MorePanel : UserControl
             var list = new StackPanel();
             foreach (var snapshot in controls.Snapshots)
             {
-                if (list.Children.Count > 0) list.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+                if (list.Children.Count > 0) list.Children.Add(new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
                 list.Children.Add(SnapshotRow(snapshot));
             }
             panel.Children.Add(new ScrollViewer { Content = list, MaxHeight = 220 });
         }
-        panel.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+        panel.Children.Add(new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
         var name = new TextBox { Text = controls.NewSnapshotName, PlaceholderText = "新快照名称（可不填）", Width = 170 };
         name.TextChanged += (_, _) => controls.NewSnapshotName = name.Text;
         var save = new Button { Content = "保存当前状态" };
