@@ -105,6 +105,13 @@ sealed class EmulatorClient : IDisposable
     public Task SendKey(string key, KeyboardEvent.Types.KeyEventType type = KeyboardEvent.Types.KeyEventType.Keypress) =>
         Send(() => controller.sendKeyAsync(new KeyboardEvent { EventType = type, Key = key }).ResponseAsync);
 
+    /// A key by its Linux input code, for one that has no W3C name.
+    public Task SendKeyCode(int evdev, KeyboardEvent.Types.KeyEventType type) =>
+        Send(() => controller.sendKeyAsync(new KeyboardEvent
+        {
+            EventType = type, CodeType = KeyboardEvent.Types.KeyCodeType.Evdev, KeyCode = evdev,
+        }).ResponseAsync);
+
     public Task SendText(string text) =>
         Send(() => controller.sendKeyAsync(new KeyboardEvent { Text = text }).ResponseAsync);
 

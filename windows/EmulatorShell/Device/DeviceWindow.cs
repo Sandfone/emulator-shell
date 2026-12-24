@@ -61,7 +61,6 @@ sealed partial class DeviceWindow : Window
         layers.Children.Add(Root);
         layers.Children.Add(Overlay);
         Content = layers;
-        SystemBackdrop = new TransparentBackdrop();
         Hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -81,16 +80,7 @@ sealed partial class DeviceWindow : Window
             e.Cancel = true;
             CloseRequested?.Invoke();
         };
-        // No rounded corners, border or shadow from the window manager: the window is only what it draws.
-        var round = Native.DWMWCP_DONOTROUND;
-        Native.DwmSetWindowAttribute(Hwnd, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
-        var border = Native.DWMWA_COLOR_NONE;
-        Native.DwmSetWindowAttribute(Hwnd, Native.DWMWA_BORDER_COLOR, ref border, sizeof(uint));
-        // The window manager composes the whole window as "frame", which shows what is behind it wherever the
-        // content is transparent; otherwise those parts are black.
-        Native.DwmExtendFrameIntoClientArea(Hwnd, new Native.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 });
-        var noTransitions = 1;
-        Native.DwmSetWindowAttribute(Hwnd, Native.DWMWA_TRANSITIONS_FORCEDISABLED, ref noTransitions, sizeof(int));
+        TransparentWindow.Make(this, Hwnd);
 
         subclass = WindowProc;
         Native.SetWindowSubclass(Hwnd, subclass, 1, 0);
@@ -414,14 +404,91 @@ sealed partial class TransparentBackdrop : SystemBackdrop
     protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
     {
         base.OnTargetConnected(connectedTarget, xamlRoot);
+        Apply(connectedTarget);
+    }
+
+    /// The system's light or dark theme changed: the target is given the clear brush again.
+    protected override void OnDefaultSystemBackdropConfigurationChanged(ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot)
+    {
+        base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot);
+        Apply(target);
+    }
+
+    private static void Apply(ICompositionSupportsSystemBackdrop target)
+    {
         Native.EnsureSystemDispatcherQueue();
         compositor ??= new Windows.UI.Composition.Compositor();
-        connectedTarget.SystemBackdrop = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+        target.SystemBackdrop = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
     }
 
     protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
     {
         disconnectedTarget.SystemBackdrop = null;
         base.OnTargetDisconnected(disconnectedTarget);
+    }
+}
+
+/// Makes a borderless window see-through, showing only what its content draws, and keeps it so: when the system
+/// switches between light and dark, the window was filled with the old theme's window colour wherever it draws
+/// nothing (around a TV, a white band the width of the resize margin), so it is all applied again, at once and
+/// twice more once the app has taken the new theme.
+static class TransparentWindow
+{
+    private static readonly Windows.UI.ViewManagement.UISettings Settings = new();
+    private static readonly List<WeakReference<Window>> Windows = [];
+    private static bool listening;
+
+    public static void Make(Window window, nint hwnd)
+    {
+        window.SystemBackdrop = new TransparentBackdrop();
+        ApplyFrame(hwnd);
+        Windows.Add(new WeakReference<Window>(window));
+        if (listening) return;
+        listening = true;
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        // Raised on another thread.
+        Settings.ColorValuesChanged += (_, _) => queue.TryEnqueue(async () =>
+        {
+            foreach (var delay in new[] { 0, 400, 1500 })
+            {
+                await Task.Delay(delay);
+                ApplyAgain();
+            }
+        });
+    }
+
+#if DEBUG
+    /// What a theme change does, without one.
+    public static void ApplyAgainForTest() => ApplyAgain();
+#endif
+
+    private static void ApplyAgain()
+    {
+        Windows.RemoveAll(w => !w.TryGetTarget(out _));
+        var count = 0;
+        foreach (var reference in Windows)
+        {
+            if (!reference.TryGetTarget(out var window)) continue;
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            if (hwnd == 0 || !Native.IsWindow(hwnd)) continue;
+            window.SystemBackdrop = new TransparentBackdrop();
+            ApplyFrame(hwnd);
+            count++;
+        }
+        Log.Info($"theme changed: {count} see-through windows made clear again");
+    }
+
+    private static void ApplyFrame(nint hwnd)
+    {
+        // No rounded corners, border or shadow from the window manager: the window is only what it draws.
+        var round = Native.DWMWCP_DONOTROUND;
+        Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+        var border = Native.DWMWA_COLOR_NONE;
+        Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref border, sizeof(uint));
+        // The window manager composes the whole window as "frame", which shows what is behind it wherever the
+        // content is transparent; otherwise those parts are black.
+        Native.DwmExtendFrameIntoClientArea(hwnd, new Native.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 });
+        var noTransitions = 1;
+        Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_TRANSITIONS_FORCEDISABLED, ref noTransitions, sizeof(int));
     }
 }

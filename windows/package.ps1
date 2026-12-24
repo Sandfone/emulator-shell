@@ -26,6 +26,8 @@ dotnet publish (Join-Path $PSScriptRoot 'Forwarder') -c Release -p:Platform=$Pla
 if ($LASTEXITCODE -ne 0) { throw 'publishing the forwarder failed' }
 Copy-Item (Join-Path $dist 'forwarder\EmulatorShellForwarder.exe') $app -Force
 Get-ChildItem $app -Filter *.pdb | Remove-Item
+# The setup check that the Start menu's 检查开发环境 runs.
+Copy-Item (Join-Path $PSScriptRoot 'installer\CheckSetup.ps1') $app -Force
 
 $msi = Join-Path $PSScriptRoot "dist\EmulatorShell-$Version-$Platform.msi"
 & $wix.Source build (Join-Path $PSScriptRoot 'installer\EmulatorShell.wxs') -arch $Platform.ToLower() `

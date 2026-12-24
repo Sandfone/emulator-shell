@@ -5,7 +5,7 @@ namespace EmulatorShell;
 
 /// The "More" panel's view of one running device: values read back from the emulator, and the calls
 /// that change them.
-sealed class DeviceControls
+sealed partial class DeviceControls
 {
     public sealed record Snapshot(string Id, string Name, DateTimeOffset? Created, long Size, bool IsLoaded, bool IsCompatible);
     public sealed record Message(string Text, bool IsError);
@@ -104,6 +104,7 @@ sealed class DeviceControls
         await RefreshSnapshots();
         Loaded = true;
         Notify();
+        await RefreshNetwork();
     }
 
     public async Task RefreshSnapshots()

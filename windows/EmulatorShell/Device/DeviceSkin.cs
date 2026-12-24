@@ -33,22 +33,26 @@ sealed class DeviceSkin
 
     public static CanvasDevice Device => CanvasDevice.GetSharedDevice();
 
-    /// The skin cut down to the device's outline. Some layouts leave room around it (a Pixel Fold's closed one
-    /// 59 pixels below), which would count when fitting the device on the screen.
+    /// The skin cut down to the device's outline, keeping two pixels around it for its anti-aliased edge. Many
+    /// layouts leave empty room around the device (a TV's 86 pixels above it, a Pixel Fold's closed one 59
+    /// below), which would count when fitting the device on the screen and push the bars around it away by
+    /// an amount that grows with the window.
     public DeviceSkin CroppedToBody()
     {
-        if (Body == new Rect(0, 0, Size.Width, Size.Height)) return this;
-        var body = Body;
-        var frame = Render(new Size(body.Width, body.Height), ds => ds.DrawImage(Frame, (float)-body.X, (float)-body.Y));
-        Rect Shift(Rect rect) => new(rect.X - body.X, rect.Y - body.Y, rect.Width, rect.Height);
-        var size = new Size(body.Width, body.Height);
+        double left = Math.Max(0, Math.Floor(Body.X - 2)), top = Math.Max(0, Math.Floor(Body.Y - 2));
+        double right = Math.Min(Size.Width, Math.Ceiling(Body.Right + 2)), bottom = Math.Min(Size.Height, Math.Ceiling(Body.Bottom + 2));
+        var area = new Rect(left, top, right - left, bottom - top);
+        if (area == new Rect(0, 0, Size.Width, Size.Height)) return this;
+        var frame = Render(new Size(area.Width, area.Height), ds => ds.DrawImage(Frame, (float)-area.X, (float)-area.Y));
+        Rect Shift(Rect rect) => new(rect.X - area.X, rect.Y - area.Y, rect.Width, rect.Height);
+        var size = new Size(area.Width, area.Height);
         return new DeviceSkin
         {
             Frame = frame,
             ScreenClip = ScreenClip,
             Size = size,
             Display = Shift(Display),
-            Body = new Rect(0, 0, body.Width, body.Height),
+            Body = Shift(Body),
             Resolution = Resolution,
             SideButtons = SideButtons.Select(b => b with { Rect = Shift(b.Rect) }).ToList(),
             CornerInsets = MeasureCornerInsets(frame.GetPixelBytes(), (int)frame.SizeInPixels.Width, (int)frame.SizeInPixels.Height, size),
@@ -92,17 +96,17 @@ sealed class DeviceSkin
         var displayNode = layout["parts"]?["device"]?["display"];
         var mainLayout = layout["layouts"]?["portrait"] ?? layout["layouts"]?["landscape"];
         var devicePart = mainLayout?.Children.FirstOrDefault(c => c.Value["name"]?.Text == "device").Value;
-        var portraitPart = layout["parts"]?["portrait"];
+        var framePart = mainLayout == null ? null : FramePart(layout, mainLayout);
         if (displayNode?.Number("width") is not { } displayWidth || displayNode.Number("height") is not { } displayHeight
             || mainLayout?.Number("width") is not { } skinWidth || mainLayout.Number("height") is not { } skinHeight
             || devicePart?.Number("x") is not { } displayX || devicePart.Number("y") is not { } displayY
-            || portraitPart?["background"]?["image"]?.Text is not { } frameName)
+            || framePart?.Part["background"]?["image"]?.Text is not { } frameName)
             throw new ShellException($"不支持的外观布局：{folder}");
 
         var display = new Rect(displayX, displayY, displayWidth, displayHeight);
         var skinSize = new Size(skinWidth, skinHeight);
         var background = await LoadImage(Path.Combine(folder, frameName));
-        var maskName = portraitPart["foreground"]?["mask"]?.Text;
+        var maskName = framePart.Value.Part["foreground"]?["mask"]?.Text;
         var mask = maskName == null ? null : await LoadImage(Path.Combine(folder, maskName));
         var cornerRadius = displayNode.Number("corner_radius") ?? 0;
 
@@ -110,12 +114,18 @@ sealed class DeviceSkin
         {
             // Like the emulator, the image keeps its own pixel size; stretching it to the layout size shifts the
             // frame's edge away from the mask's near the far corners.
-            var frameRect = FrameRect(mainLayout, background.SizeInPixels.Width, background.SizeInPixels.Height);
-            var frameOnly = Render(skinSize, ds => ds.DrawImage(background, frameRect, Bounds(background), 1, CanvasImageInterpolation.NearestNeighbor));
+            var frameRect = FrameRect(layout, mainLayout, background.SizeInPixels.Width, background.SizeInPixels.Height);
+            CanvasBitmap frameOnly = Render(skinSize, ds => ds.DrawImage(background, frameRect, Bounds(background), 1, CanvasImageInterpolation.NearestNeighbor));
+            var framePixels = frameOnly.GetPixelBytes();
+            if (OpenScreen(framePixels, (int)frameOnly.SizeInPixels.Width, (int)frameOnly.SizeInPixels.Height, display))
+            {
+                Log.Debug($"skin {Path.GetFileName(folder)}: frame painted over the screen, opened");
+                frameOnly = CanvasBitmap.CreateFromBytes(Device, framePixels, (int)frameOnly.SizeInPixels.Width, (int)frameOnly.SizeInPixels.Height,
+                                                         DirectXPixelFormat.B8G8R8A8UIntNormalized, 96, CanvasAlphaMode.Premultiplied);
+            }
             // The mask draws the bezel's corners and the camera cutout over the display, partly repeating the
             // frame's edge. Drawn into the frame here, both are resampled together; as separate visuals each is
             // scaled to a slightly different rectangle and the edge they share no longer lines up.
-            var framePixels = frameOnly.GetPixelBytes();
             var frame = mask == null ? frameOnly : Render(skinSize, ds =>
             {
                 ds.DrawImage(MaskInsideFrame(mask, display, skinSize, framePixels));
@@ -144,10 +154,39 @@ sealed class DeviceSkin
     /// Where the background image goes in skin pixels: at the layout's background part, at the image's
     /// own size. Some skins' images differ from the layout by a few pixels (Pixel 10 Pro: 1410 × 2968
     /// against a 1408 × 2965 layout), and Wear OS ones are smaller and offset.
-    public static Rect FrameRect(LayoutNode layout, double imageWidth, double imageHeight)
+    public static Rect FrameRect(LayoutNode layout, LayoutNode main, double imageWidth, double imageHeight)
     {
-        var part = layout.Children.FirstOrDefault(c => c.Value["name"]?.Text == "portrait").Value;
+        var name = FramePart(layout, main)?.Name;
+        var part = main.Children.FirstOrDefault(c => c.Value["name"]?.Text == name).Value;
         return new Rect(part?.Number("x") ?? 0, part?.Number("y") ?? 0, imageWidth, imageHeight);
+    }
+
+    /// The part holding the frame artwork: the one `main` places besides the display. Phones call it
+    /// `portrait`; TV and car skins, which only have a landscape layout, call it `landscape`.
+    public static (string Name, LayoutNode Part)? FramePart(LayoutNode layout, LayoutNode main)
+    {
+        var parts = layout["parts"];
+        var placed = main.Children.Select(c => c.Value["name"]?.Text).OfType<string>().Where(n => n != "device");
+        foreach (var name in placed.Append("portrait"))
+        {
+            if (parts?[name] is { } part && part["background"]?["image"] != null) return (name, part);
+        }
+        return null;
+    }
+
+    /// Makes `display` transparent in the BGRA `pixels` if the artwork is solid at its centre, and says whether
+    /// it did. Phone frames leave the screen open, but TV skins and older ones (Pixel 2 to 4, the Nexus line,
+    /// Pixel C) paint a picture there: the emulator draws the screen over it, while here the frame is drawn
+    /// over the screen and would hide it.
+    public static bool OpenScreen(byte[] pixels, int width, int height, Rect display)
+    {
+        int left = Math.Clamp((int)Math.Round(display.X), 0, width), top = Math.Clamp((int)Math.Round(display.Y), 0, height);
+        int right = Math.Clamp((int)Math.Round(display.Right), left, width), bottom = Math.Clamp((int)Math.Round(display.Bottom), top, height);
+        if (right == left || bottom == top) return false;
+        var centre = ((top + bottom) / 2 * width + (left + right) / 2) * 4;
+        if (pixels[centre + 3] <= 128) return false;
+        for (var y = top; y < bottom; y++) Array.Clear(pixels, (y * width + left) * 4, (right - left) * 4);
+        return true;
     }
 
     /// A dark rounded bezel around a display of the given pixel size, for devices without skin artwork.
@@ -434,14 +473,14 @@ sealed record SkinGeometry(string FramePath, Rect FrameRect, Size Size, Rect Dis
             var displayNode = layout["parts"]?["device"]?["display"];
             var main = layout["layouts"]?["portrait"] ?? layout["layouts"]?["landscape"];
             var device = main?.Children.FirstOrDefault(c => c.Value["name"]?.Text == "device").Value;
-            var frameName = layout["parts"]?["portrait"]?["background"]?["image"]?.Text;
+            var frameName = main == null ? null : DeviceSkin.FramePart(layout, main)?.Part["background"]?["image"]?.Text;
             if (displayNode != null && main != null && device != null && frameName != null
                 && main.Number("width") is { } width && main.Number("height") is { } height
                 && ImageHeader.Size(Path.Combine(folder, frameName)) is { } imageSize)
             {
                 geometry = new SkinGeometry(
                     Path.Combine(folder, frameName),
-                    DeviceSkin.FrameRect(main, imageSize.Width, imageSize.Height),
+                    DeviceSkin.FrameRect(layout, main, imageSize.Width, imageSize.Height),
                     new Size(width, height),
                     new Rect(device.Number("x") ?? 0, device.Number("y") ?? 0, displayNode.Number("width") ?? 0, displayNode.Number("height") ?? 0),
                     displayNode.Number("corner_radius") ?? 0);

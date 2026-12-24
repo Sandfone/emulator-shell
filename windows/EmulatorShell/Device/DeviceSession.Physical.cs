@@ -52,7 +52,7 @@ sealed partial class DeviceSession
             ["hw.lcd.height"] = info.Height.ToString(),
             ["hw.lcd.density"] = density.ToString(),
         });
-        var skin = await DeviceSkin.Load(avd);
+        var skin = (await DeviceSkin.Load(avd)).CroppedToBody();
         var session = new DeviceSession(avd, 0, skin, null)
         {
             physical = new PhysicalLink(device.Id, stream, store, info, device.IsWireless),

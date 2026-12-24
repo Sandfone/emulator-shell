@@ -92,11 +92,11 @@ sealed partial class DevicePreview : Grid
             device.Children.Add(screenArea);
             var frame = new Image
             {
-                Source = new BitmapImage(new Uri(skin.FramePath)),
                 Stretch = Stretch.Fill,
                 Width = skin.FrameRect.Width * scale,
                 Height = skin.FrameRect.Height * scale,
             };
+            SetFrame(frame, skin);
             Canvas.SetLeft(frame, skin.FrameRect.X * scale);
             Canvas.SetTop(frame, skin.FrameRect.Y * scale);
             device.Children.Add(frame);
@@ -142,6 +142,42 @@ sealed partial class DevicePreview : Grid
                 body.Child = new TextBlock { Text = "没有外观图", FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(178, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             }
             Children.Add(body);
+        }
+    }
+
+    /// Frame artwork that paints over the screen (TV skins and older phones), with the screen opened, by
+    /// path; null for artwork that leaves it open, which is shown from its file.
+    private static readonly Dictionary<string, Task<WriteableBitmap?>> OpenedFrames = [];
+
+    private static async void SetFrame(Image image, SkinGeometry skin)
+    {
+        if (!OpenedFrames.TryGetValue(skin.FramePath, out var opened))
+        {
+            opened = OpenFrame(skin);
+            OpenedFrames[skin.FramePath] = opened;
+        }
+        if (!opened.IsCompleted) image.Source = null;
+        image.Source = await opened is { } bitmap ? bitmap : new BitmapImage(new Uri(skin.FramePath));
+    }
+
+    private static async Task<WriteableBitmap?> OpenFrame(SkinGeometry skin)
+    {
+        try
+        {
+            using var artwork = await Microsoft.Graphics.Canvas.CanvasBitmap.LoadAsync(DeviceSkin.Device, skin.FramePath, 96);
+            int width = (int)artwork.SizeInPixels.Width, height = (int)artwork.SizeInPixels.Height;
+            var pixels = artwork.GetPixelBytes();
+            var display = new Rect(skin.Display.X - skin.FrameRect.X, skin.Display.Y - skin.FrameRect.Y, skin.Display.Width, skin.Display.Height);
+            if (!DeviceSkin.OpenScreen(pixels, width, height, display)) return null;
+            var bitmap = new WriteableBitmap(width, height);
+            using (var stream = bitmap.PixelBuffer.AsStream()) stream.Write(pixels);
+            bitmap.Invalidate();
+            return bitmap;
+        }
+        catch (Exception error)
+        {
+            Log.Error($"preview of {skin.FramePath}: {error.Message}");
+            return null;
         }
     }
 

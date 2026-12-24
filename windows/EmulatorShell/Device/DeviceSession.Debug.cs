@@ -7,10 +7,11 @@ namespace EmulatorShell;
 /// Debug builds only: `EMULATOR_SHELL_TEST_SCRIPT` runs device-window commands once the device has booted, for
 /// checking the window's behaviour without driving the mouse and keyboard. Commands are separated by `;`:
 /// `wait <ms>`, `rotate left|right`, `zoom actual|physical|fit|larger|smaller`, `fold`, `posture open|closed|half`,
-/// `title on|off`,
+/// `title on|off`, `clear` (makes the windows see-through again, as a theme change does), `remote toggle|dock|<key label> [ms]` (a TV's remote: shows or hides it, docks or frees it, or
+/// presses a key such as `确定`, holding it for `ms`),
 /// `resize <corner 0-3> <dx> <dy>` (pixels, in 10 steps), `key <W3C name>`, `text <text>`, `touch <x> <y>`,
 /// `swipe <x1> <y1> <x2> <y2>` (device pixels),
-/// `screenshot`, `more`, `menu`, `move <dx> <dy>`, `shot <name>` (a marker for a screen capture), `quit`. A physical
+/// `screenshot`, `more [page]` (e.g. `more network`), `menu`, `move <dx> <dy>`, `shot <name>` (a marker for a screen capture), `quit`. A physical
 /// device's window runs the script once its stream starts; `text`, `touch` and `swipe` then go through scrcpy.
 sealed partial class DeviceSession
 {
@@ -81,8 +82,16 @@ sealed partial class DeviceSession
                         break;
                     }
                     case "screenshot": Perform(DeviceAction.Screenshot); break;
-                    case "more": chrome?.OpenMoreForTest(); break;
+                    case "more": chrome?.OpenMoreForTest(argument); break;
                     case "menu": chrome?.OpenMenuForTest(); break;
+                    case "clear": TransparentWindow.ApplyAgainForTest(); break;
+                    case "remote" when argument == "toggle": Perform(DeviceAction.ToggleRemote); break;
+                    case "remote" when argument == "dock": TvRemote.IsDocked = !TvRemote.IsDocked; break;
+                    // A label may have spaces of its own ("音量 +").
+                    case "remote" when argument.LastIndexOf(' ') is > 0 and var space && int.TryParse(argument[(space + 1)..], out var hold):
+                        remote?.PressForTest(argument[..space], hold);
+                        break;
+                    case "remote": remote?.PressForTest(argument); break;
                     case "move":
                     {
                         var d = argument.Split(' ').Select(double.Parse).ToArray();

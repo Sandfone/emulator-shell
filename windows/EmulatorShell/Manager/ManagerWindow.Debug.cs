@@ -2,8 +2,8 @@
 namespace EmulatorShell;
 
 /// Debug builds only: `EMULATOR_SHELL_MANAGER_SCRIPT` drives the manager window, for checking its dialogs without
-/// the mouse. Commands are separated by `;`: `wait <ms>`, `select <avd id>`, `new`, `edit`, `images`, `hide` (closes
-/// the dialog showing), `shot <name>` (a marker for a screen capture), `forwarder install|uninstall|state`, `create`
+/// the mouse. Commands are separated by `;`: `wait <ms>`, `select <avd id>`, `new`, `edit`, `advanced` (opens the
+/// form's advanced settings), `images`, `hide` (closes the dialog showing), `shot <name>` (a marker for a screen capture), `forwarder install|uninstall|state`, `create`
 /// (a new AVD from the default form), `delete <avd id>`, `owner <avd id>`, `stop <avd id>`, `quit`; for physical devices
 /// `phones` (logs them), `mirror <device id>`, `phoneshot <device id>`, `record <device id>` (starts or stops),
 /// `sendtext <device id> <text>` (to its clipboard) and `pairing` (opens the Wi-Fi pairing dialog); `theme dark|light|default` sets the window's theme, as the system
@@ -63,6 +63,7 @@ sealed partial class ManagerWindow
                         break;
                     case "images": _ = ShowImages(null); break;
                     case "hide": currentDialog?.Hide(); break;
+                    case "advanced": (currentDialog as AvdFormDialog)?.ExpandAdvancedForTest(); break;
                     case "shot":
                         await Task.Delay(1200);
                         await SaveSnapshot(argument);

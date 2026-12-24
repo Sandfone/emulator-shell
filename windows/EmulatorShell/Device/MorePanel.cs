@@ -14,11 +14,12 @@ namespace EmulatorShell;
 /// the tile itself; the rest open a page inside the flyout.
 sealed partial class MorePanel : UserControl
 {
-    private enum Page { Location, Battery, Phone, Brightness, Snapshots, Posture }
+    private enum Page { Location, Network, Battery, Phone, Brightness, Snapshots, Posture }
 
     private static string Title(Page page) => page switch
     {
         Page.Location => "位置",
+        Page.Network => "网络",
         Page.Battery => "电池",
         Page.Phone => "来电与短信",
         Page.Brightness => "亮度",
@@ -65,6 +66,7 @@ sealed partial class MorePanel : UserControl
             var body = current switch
             {
                 Page.Location => LocationPage(),
+                Page.Network => NetworkPage(),
                 Page.Battery => BatteryPage(),
                 Page.Phone => PhonePage(),
                 Page.Brightness => BrightnessPage(),
@@ -106,14 +108,12 @@ sealed partial class MorePanel : UserControl
     {
         var loaded = controls.Loaded;
         var grid = new Grid { ColumnSpacing = 4, RowSpacing = 4 };
-        for (var i = 0; i < 3; i++)
-        {
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        }
+        for (var i = 0; i < 3; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var network = controls.Network;
         var tiles = new (string Glyph, string Title, string Status, bool IsOn, bool Enabled, Action Action)[]
         {
             ("", "位置", loaded ? controls.LocationSummary : "…", false, true, () => Open(Page.Location)),
+            ("\uE968", "网络", network.Summary, network.Loaded && network.Speed != "full", true, () => Open(Page.Network)),
             ("", "电池", loaded ? controls.BatterySummary : "…", false, true, () => Open(Page.Battery)),
             ("", "剪贴板同步", controls.ClipboardSync ? "已开启" : "已关闭", controls.ClipboardSync, true, () =>
             {
@@ -127,6 +127,7 @@ sealed partial class MorePanel : UserControl
             ("", "快照", loaded ? $"{controls.Snapshots.Count} 个" : "…", false, true, () => Open(Page.Snapshots)),
             ("", "折叠姿态", controls.IsFoldable ? DeviceControls.PostureName(controls.Posture) : "此设备不支持", false, controls.IsFoldable, () => Open(Page.Posture)),
         };
+        for (var i = 0; i < (tiles.Length + 2) / 3; i++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         for (var i = 0; i < tiles.Length; i++)
         {
             var tile = Tile(tiles[i].Glyph, tiles[i].Title, tiles[i].Status, tiles[i].IsOn, tiles[i].Enabled, tiles[i].Action);
@@ -174,11 +175,18 @@ sealed partial class MorePanel : UserControl
         return button;
     }
 
+    public void OpenForTest(string name)
+    {
+        if (Enum.TryParse<Page>(name, ignoreCase: true, out var found)) Open(found);
+    }
+
     private void Open(Page page)
     {
         controls.Status = null;
         this.page = page;
         Rebuild();
+        // The switches may have changed on the device since the network was last read.
+        if (page == Page.Network) _ = controls.RefreshNetwork();
     }
 
     // Pages
@@ -209,6 +217,77 @@ sealed partial class MorePanel : UserControl
                 apply,
             },
         };
+    }
+
+    private UIElement NetworkPage()
+    {
+        var network = controls.Network;
+        var panel = new StackPanel { Spacing = 8 };
+        var current = !network.Loaded ? "正在读取…" : network.Airplane ? "飞行模式" : network.Transport ?? "未连接";
+        panel.Children.Add(new TextBlock { Text = $"当前：{current}", FontSize = 12, Opacity = 0.65 });
+
+        UIElement Switch(string title, bool on, Func<bool, Task> set)
+        {
+            var toggle = new ToggleSwitch { IsOn = on, OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right, IsEnabled = network.Loaded };
+            toggle.Toggled += (_, _) =>
+            {
+                if (toggle.IsOn != on) _ = set(toggle.IsOn);
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, title);
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+            Grid.SetColumn(toggle, 1);
+            row.Children.Add(toggle);
+            return row;
+        }
+        panel.Children.Add(Switch("飞行模式", network.Airplane, controls.SetAirplaneMode));
+        if (network.Wifi is { } wifi) panel.Children.Add(Switch("Wi‑Fi", wifi, controls.SetWifi));
+        if (network.MobileData is { } data) panel.Children.Add(Switch("移动数据", data, controls.SetMobileData));
+        if (network.Ethernet is { } ethernet)
+            panel.Children.Add(Switch("以太网", ethernet, controls.SetEthernet));
+        else if (network.Transport == NetworkStatus.EthernetTransport)
+            panel.Children.Add(new TextBlock
+            {
+                Text = "这台设备经以太网联网，它的 Android 版本关不掉以太网，上面的开关断不开它。要模拟网络差，请调低下面的速度或加上延迟。",
+                FontSize = 12, Opacity = 0.65, TextWrapping = TextWrapping.Wrap,
+            });
+        panel.Children.Add(new Border { Height = 1, Background = ThemeResources.Brush("DividerStrokeColorDefaultBrush") });
+
+        UIElement Picker(string title, NetworkStatus.Profile[] profiles, string? chosen, Func<string, Task> choose)
+        {
+            var menu = new MenuFlyout();
+            foreach (var profile in profiles)
+            {
+                var item = new ToggleMenuFlyoutItem { Text = profile.MenuLabel, IsChecked = profile.Id == chosen };
+                item.Click += (_, _) => _ = choose(profile.Id);
+                menu.Items.Add(item);
+            }
+            var button = new DropDownButton
+            {
+                Content = profiles.FirstOrDefault(p => p.Id == chosen)?.MenuLabel ?? "自定义",
+                Flyout = menu,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                IsEnabled = network.Loaded,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, title);
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+            Grid.SetColumn(button, 1);
+            row.Children.Add(button);
+            return row;
+        }
+        panel.Children.Add(Picker("速度", NetworkStatus.Speeds, network.Speed, controls.SetNetworkSpeed));
+        panel.Children.Add(Picker("延迟", NetworkStatus.Delays, network.Delay, controls.SetNetworkDelay));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "速度和延迟由模拟器施加在设备的整条网络上，设备里看不出变化。",
+            FontSize = 12, Opacity = 0.65, TextWrapping = TextWrapping.Wrap,
+        });
+        return panel;
     }
 
     private UIElement BatteryPage()

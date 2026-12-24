@@ -28,6 +28,10 @@
       <Component Id="StartMenuShortcut">
         <Shortcut Id="AppShortcut" Name="Emulator Shell" Description="Android 模拟器的设备窗口与管理器"
                   Target="[INSTALLFOLDER]EmulatorShell.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.ico" />
+        <!-- Checks the SDK, Java, AVDs and connected phones, and says how to install what is missing. -->
+        <Shortcut Id="CheckSetupShortcut" Name="检查 Emulator Shell 开发环境" Description="检查 Android SDK、Java、虚拟设备和连接的手机"
+                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.ico"
+                  Arguments="-NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]CheckSetup.ps1&quot;" />
         <RegistryValue Root="HKCU" Key="Software\EmulatorShell" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>

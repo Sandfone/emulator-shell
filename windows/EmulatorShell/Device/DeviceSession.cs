@@ -28,7 +28,8 @@ abstract record DeviceCommand
         [("截图", new Do(DeviceAction.Screenshot), "Ctrl+S"), ("开始或停止录屏", new Do(DeviceAction.Record), "Ctrl+Shift+R"),
          ("发送文字到剪贴板…", new Do(DeviceAction.SendClipboard), "Ctrl+Shift+V"),
          ("向左旋转", new Do(DeviceAction.RotateLeft), "Ctrl+←"),
-         ("向右旋转", new Do(DeviceAction.RotateRight), "Ctrl+→"), ("折叠 / 展开", new Do(DeviceAction.ToggleFold), "Ctrl+Shift+F")],
+         ("向右旋转", new Do(DeviceAction.RotateRight), "Ctrl+→"), ("折叠 / 展开", new Do(DeviceAction.ToggleFold), "Ctrl+Shift+F"),
+         ("显示 / 隐藏遥控器", new Do(DeviceAction.ToggleRemote), "")],
         [("音量 −", new Key("AudioVolumeDown"), "Ctrl+Alt+↓"), ("音量 +", new Key("AudioVolumeUp"), "Ctrl+Alt+↑"), ("电源", new Key("Power"), "Ctrl+L")],
     ];
 }
@@ -164,7 +165,7 @@ sealed partial class DeviceSession
     public static async Task<DeviceSession> Start(Avd avd, int grpcPort, bool coldBoot, IReadOnlyList<string> extraArguments, int cascade)
     {
         avd.CheckRunsHere();
-        var openSkin = await DeviceSkin.Load(avd);
+        var openSkin = (await DeviceSkin.Load(avd)).CroppedToBody();
         var session = new DeviceSession(avd, grpcPort, openSkin, await LoadClosedSkin(avd, openSkin));
         session.ShowWindow(cascade);
         session.StartEmulator(coldBoot, extraArguments);
@@ -176,7 +177,7 @@ sealed partial class DeviceSession
     public static async Task<DeviceSession> Attach(Avd avd, RunningEmulator running, int cascade)
     {
         if (running.GrpcPort is not { } port) throw new ShellException("模拟器没有开启 gRPC 端口");
-        var openSkin = await DeviceSkin.Load(avd);
+        var openSkin = (await DeviceSkin.Load(avd)).CroppedToBody();
         var session = new DeviceSession(avd, port, openSkin, await LoadClosedSkin(avd, openSkin)) { Attached = running };
         session.ShowWindow(cascade);
         session.AttachEmulator(running);
@@ -218,6 +219,7 @@ sealed partial class DeviceSession
         }
         if (State is not (SessionState.Booting or SessionState.Running)) return;
         State = SessionState.Stopping;
+        remote?.Hide();
         Window?.Hide();
         CloseStreams();
         _ = Task.Run(async () =>
@@ -244,12 +246,14 @@ sealed partial class DeviceSession
         foreach (var session in stopping)
         {
             session.State = SessionState.Stopping;
+            session.remote?.Hide();
             session.Window?.Hide();
             session.CloseStreams();
         }
         await Task.WhenAll(stopping.Select(s => s.ShutDownEmulator()));
         // Saving a snapshot has taken over 30 s; only much later is an emulator considered stuck.
         await Task.Run(() => Parallel.ForEach(sessions, s => s.emulator?.WaitOrTerminate()));
+        await Task.WhenAll(sessions.Select(s => s.inputClosed));
     }
 
     /// Asks the emulator to shut down over gRPC; one this app started that does not answer (still starting) is
@@ -329,7 +333,7 @@ sealed partial class DeviceSession
         }
         window.SetBox(DeviceWindow.Fitted(frame, screen));
 
-        var chrome = new DeviceChrome(window, Avd.Name, Subtitle(skin), closedSkin != null, physical: physical != null);
+        var chrome = new DeviceChrome(window, Avd.Name, Subtitle(skin), closedSkin != null, physical: physical != null, tv: IsTv);
         chrome.Key += SendKey;
         chrome.Action += Perform;
         chrome.MenuProvider = MakeMenu;
@@ -380,6 +384,64 @@ sealed partial class DeviceSession
         window.ShowAndActivate();
         view.Focus(FocusState.Programmatic);
         shell.Layout();
+
+        if (IsTv)
+        {
+            TvRemote.Changed += UpdateRemote;
+            // Every move and resize of the box, a drag's steps included, so a docked remote keeps beside it and
+            // changes sides as the room on the screen does.
+            window.LayoutNeeded += DockRemote;
+            UpdateRemote();
+        }
+    }
+
+    // TV remote
+
+    /// A TV's remote, once it has been shown (see `TvRemote`).
+    private TvRemoteWindow? remote;
+
+    /// An emulated TV, which gets a remote.
+    private bool IsTv => physical == null && Avd.IsTv;
+
+    /// Shows or hides the TV's remote, docked or free, as the global settings say.
+    private void UpdateRemote()
+    {
+        if (Window is not { } window || State is SessionState.Stopping or SessionState.Stopped) return;
+        var shown = TvRemote.IsShown;
+        chrome?.ShowRemoteState(shown);
+        if (!shown)
+        {
+            remote?.Hide();
+            return;
+        }
+        if (remote == null)
+        {
+            var made = new TvRemoteWindow(window);
+            made.Key += SendKey;
+            made.ToggleDock += () => TvRemote.IsDocked = !TvRemote.IsDocked;
+            made.DockedDrag += window.Drag;
+            made.SetReady(State == SessionState.Running);
+            // Freed for the first time, it starts out beside the TV like a docked one.
+            made.Place(window.Box);
+            remote = made;
+        }
+        remote.SetDocked(TvRemote.IsDocked);
+        DockRemote();
+        remote.Show();
+    }
+
+    /// Puts a docked remote beside the device window where it is now.
+    private void DockRemote()
+    {
+        if (remote is { IsDocked: true } docked && Window is { } window) docked.Place(window.Box);
+    }
+
+    private void CloseRemote()
+    {
+        TvRemote.Changed -= UpdateRemote;
+        if (Window is { } window) window.LayoutNeeded -= DockRemote;
+        remote?.Close();
+        remote = null;
     }
 
     /// "API 36 · 1080 × 2424", from the system image folder name and the display size.
@@ -820,7 +882,7 @@ sealed partial class DeviceSession
     {
         var client = new EmulatorClient(GrpcPort, token);
         this.client = client;
-        _ = Task.Run(async () =>
+        sending = Task.Run(async () =>
         {
             await foreach (var send in input.Reader.ReadAllAsync())
             {
@@ -878,6 +940,7 @@ sealed partial class DeviceSession
         this.clipboard = clipboard;
         var controls = new DeviceControls(client, Avd, clipboard.IsEnabled);
         controls.ClipboardSyncChanged += on => clipboard.IsEnabled = on;
+        controls.Serial = () => Serial;
         if (chrome != null) chrome.Controls = controls;
     }
 
@@ -899,6 +962,7 @@ sealed partial class DeviceSession
                 if (State != SessionState.Booting) return;
                 State = SessionState.Running;
                 chrome?.SetReady(true);
+                remote?.SetReady(true);
                 clipboard?.Start();
                 RunTestScript();
             }
@@ -970,10 +1034,10 @@ sealed partial class DeviceSession
         streamCancellation?.Cancel();
         postureCancellation?.Cancel();
         screenOnWatch?.Stop();
-        input.Writer.TryComplete();
         clipboard?.Stop();
-        client?.Dispose();
+        CloseInput();
         chrome?.Close();
+        CloseRemote();
         foldAnimation?.Finish();
         if (Window is { } window)
         {
@@ -1081,7 +1145,51 @@ sealed partial class DeviceSession
             if (AndroidKey.Code(key) is { } code) physical.Stream.InjectKey(code, pressed ? ScrcpyStream.KeyAction.Down : ScrcpyStream.KeyAction.Up);
             return;
         }
-        Enqueue(c => c.SendKey(key, pressed ? KeyboardEvent.Types.KeyEventType.Keydown : KeyboardEvent.Types.KeyEventType.Keyup));
+        if (TvRemote.AdbCode(key) is { } adbCode)
+        {
+            // A key the emulator cannot send goes through adb, as one press when released.
+            if (!pressed) _ = SendAdbKey(adbCode);
+            return;
+        }
+        if (pressed) heldKeys.Add(key); else heldKeys.Remove(key);
+        var type = pressed ? KeyboardEvent.Types.KeyEventType.Keydown : KeyboardEvent.Types.KeyEventType.Keyup;
+        if (TvRemote.EvdevCode(key) is { } evdev) Enqueue(c => c.SendKeyCode(evdev, type));
+        else Enqueue(c => c.SendKey(key, type));
+    }
+
+    /// The keys sent down and not yet up.
+    private readonly HashSet<string> heldKeys = [];
+
+    /// Lets go of the emulator's connection once what is queued has been sent. A key still held when the window
+    /// closes comes up first: an emulator another program started keeps running, and the key would stay down in it.
+    private void CloseInput()
+    {
+        var held = heldKeys.Count > 0;
+        foreach (var key in heldKeys.ToList()) SendKey(key, false);
+        input.Writer.TryComplete();
+        var closing = client;
+        if (!held)
+        {
+            closing?.Dispose();
+            return;
+        }
+        inputClosed = Task.WhenAny(sending, Task.Delay(1000)).ContinueWith(_ => closing?.Dispose());
+    }
+
+    /// The task that sends the queued input, and the one that ends when a closed window's has all been sent.
+    private Task sending = Task.CompletedTask, inputClosed = Task.CompletedTask;
+
+    private async Task SendAdbKey(string code)
+    {
+        try
+        {
+            if (await Task.Run(() => Serial) is not { } serial) return;
+            await Adb.Shell($"input keyevent {code}", serial);
+        }
+        catch (Exception error)
+        {
+            Log.Error($"{Avd.Id}: key {code}: {error.Message}");
+        }
     }
 
     private void Perform(DeviceAction action)
@@ -1097,6 +1205,7 @@ sealed partial class DeviceSession
             case DeviceAction.RotateLeft: Rotate(1); break;
             case DeviceAction.RotateRight: Rotate(-1); break;
             case DeviceAction.ToggleFold: ToggleFold(); break;
+            case DeviceAction.ToggleRemote when IsTv: TvRemote.IsShown = !TvRemote.IsShown; break;
         }
     }
 
@@ -1105,6 +1214,7 @@ sealed partial class DeviceSession
     public bool IsAvailable(DeviceCommand command) => command switch
     {
         DeviceCommand.Do { Action: DeviceAction.ToggleFold } => closedSkin != null,
+        DeviceCommand.Do { Action: DeviceAction.ToggleRemote } => IsTv,
         DeviceCommand.Do { Action: DeviceAction.RotateLeft or DeviceAction.RotateRight } => physical == null,
         DeviceCommand.Do { Action: DeviceAction.Record or DeviceAction.SendClipboard } => physical != null,
         _ => true,

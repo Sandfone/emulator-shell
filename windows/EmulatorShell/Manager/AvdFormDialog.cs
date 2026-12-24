@@ -78,7 +78,7 @@ sealed partial class AvdFormDialog : ContentDialog
         var downloadOthers = new HyperlinkButton { Content = "下载其他系统镜像…", Padding = new Thickness(0), FontSize = 12 };
         downloadOthers.Click += (_, _) => AskForImages();
         fields.Children.Add(Field("系统镜像", new StackPanel { Spacing = 6, Children = { images, imageInfo, downloadOthers } }));
-        fields.Children.Add(new Expander
+        fields.Children.Add(advanced = new Expander
         {
             Header = "高级设置",
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -126,6 +126,12 @@ sealed partial class AvdFormDialog : ContentDialog
         grid.Children.Add(content);
         return grid;
     }
+
+#if DEBUG
+    public void ExpandAdvancedForTest() => advanced.IsExpanded = true;
+#endif
+
+    private readonly Expander advanced;
 
     private UIElement Advanced()
     {

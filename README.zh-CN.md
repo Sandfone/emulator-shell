@@ -78,7 +78,7 @@ Android Studio、Flutter 和 `android` CLI 都运行 SDK 中的 `emulator/emulat
 
 ## 窗口大小
 
-设备窗口是一个无边框窗口，容纳设备本身、设备上方留给标题栏的空间（标题栏隐藏时也保留）、下方的按钮条，以及折叠屏两侧留给姿态栏的空间（姿态栏在右侧；左侧留出同样宽度，使设备居中），因此窗口大小就是它显示的全部内容。这些栏不随缩放变化，宽度与设备相同：设备较窄时，标题栏依次省略设备名称、音量和电源按钮（外框上和“设备”菜单中也有），然后是旋转和截图按钮；前端的窗口按钮和“更多”始终保留。这些窗口按钮是系统的关闭（同 ⌘W）、最小化（⌘M）和缩放按钮；缩放按钮是灰色的，因为设备窗口没有全屏，其各种尺寸在“窗口”菜单中。窗口周围有 8 pt 的透明边距，容纳角落调整大小区域的外侧部分。
+设备窗口是一个无边框窗口，容纳设备本身、设备上方留给标题栏的空间（标题栏隐藏时也保留）、下方的按钮条，以及折叠屏两侧留给姿态栏的空间（姿态栏在右侧；左侧留出同样宽度，使设备居中），因此窗口大小就是它显示的全部内容。这些栏不随缩放变化。标题栏的宽度只够放下按钮和设备名称（两者之间留 72 pt），不超过设备宽度；比设备窄时，它出现在指针下方居中的位置，且不超出设备左右边缘。设备较窄时，这段间距先缩到 8 pt，然后标题栏依次省略设备名称、音量和电源按钮（外框上和“设备”菜单中也有），然后是旋转和截图按钮；前端的窗口按钮和“更多”始终保留。这些窗口按钮是系统的关闭（同 ⌘W）、最小化（⌘M）和缩放按钮；缩放按钮是灰色的，因为设备窗口没有全屏，其各种尺寸在“窗口”菜单中。窗口周围有 8 pt 的透明边距，容纳角落调整大小区域的外侧部分。
 
 - 拖动设备的一角：保持比例，窗口的对角保持不动，尺寸计入各栏，整个窗口保持在屏幕可见区域内。尺寸按指针沿设备对角线方向移动的距离增长，因此从当前大小朝任何方向拖动都能平滑变化。和标准窗口的角一样，每个区域向外伸出设备矩形 8 pt，向内伸到机身圆角稍内侧（按皮肤图片测得），因此正好落在肉眼看到的角上。指针恰好在这些区域上方时显示调整大小光标（前提是 App 处于活跃状态，没有 App 能在后台更改光标），在此处按下总是调整大小，而不会点到后面的窗口。标题栏的位置会显示当前尺寸，例如“80% · 1030 × 2298”（相对于一个设备像素对应一个屏幕像素，以及以屏幕像素计的显示尺寸）。拖动时会吸附到下面列出的尺寸。拖动过程中只拉伸已绘制的图层；松开后按新尺寸重新绘制皮肤，并以新的像素尺寸请求帧。
 - “窗口”菜单：像素一比一 ⌘1（一个设备像素对应一个屏幕像素）、物理尺寸 ⌘2（真机的大小，由 `hw.lcd.density` 和屏幕的毫米尺寸算出）、适合屏幕 ⌘3、放大 ⌘+ / 缩小 ⌘−（每步为一比一尺寸的 10 %）。每次缩放都会在 0.3 秒内缓动地放大或缩小设备：与折叠动画一样，在设备窗口上方的一个透明窗口中播放一张静止画面（`ZoomAnimation`）。这是因为窗口 frame 的每一步变化与按其大小绘制的设备会相隔一帧才到达屏幕，导致设备全程抖动几个点。窗口在下面以相同时长调整大小，各条边分别缓动并取整，使顶部保持不动；结束时按新尺寸重新绘制设备并显示实时画面。半开状态下，平面的静止画面无法表现，因此改为把设备拉伸到窗口的每一步大小。
@@ -102,10 +102,15 @@ Android Studio、Flutter 和 `android` CLI 都运行 SDK 中的 `emulator/emulat
 | 亮度 | 屏幕背光 | `setBrightness` / `getBrightness` |
 | 快照 | 列出、保存、恢复和删除快照 | `SnapshotService` |
 | 折叠姿态 | AVD 的 `hw.sensor.posture_list` 中的姿态（合上、半开、展开、翻转、帐篷）；仅限折叠屏（`hw.sensor.hinge=yes`） | `setPosture` |
+| 网络 | 飞行模式、Wi‑Fi、移动数据开关，以及（Android 14 及以上、带以太网的设备）以太网开关；网络速度和延迟。开关一按就切换，只有设备始终没切过去才弹回 | `adb shell cmd connectivity airplane-mode` / `svc wifi` / `svc data` / `service call ethernet 13`；`adb emu network speed` / `delay` / `status` |
 
 不提供模拟器自带的扩展控制窗口：无窗口模拟器没有 Qt 界面，调用 `UiController.showExtendedControls` 会使其崩溃。
 
 点击弹出框外部、按 Esc 或 App 转入后台时，弹出框会自行关闭。
+
+## 电视遥控器
+
+电视（Android TV 或 Google TV 系统镜像）旁边有一个独立的遥控器小窗口：电源、方向键加确定、返回、主屏幕、设置、快退、播放/暂停、快进和音量。标题栏的“遥控器”按钮显示或隐藏它，此后打开的所有电视都照此处理。顶部的图钉切换吸附（贴在电视右侧，右侧放不下时换到左侧，跟随电视移动；拖动它就是拖动电视）和独立（拖到哪里就停在哪里）。它从不抢走设备的键盘焦点。设置、静音和媒体键，模拟器的 `sendKey` 无法按名称发送，改为松开时通过 `adb shell input keyevent` 发送。确定键是 `DPAD_CENTER` 而不是 ENTER，ENTER 会提交电视软键盘所在的表单，而不是输入高亮的键：macOS 上它也走 adb，按多久都是短按；Windows 上按输入码（232）分别发送按下和松开，按住即长按。
 
 ## 渲染方式
 
@@ -201,7 +206,7 @@ dotnet build windows/EmulatorShell -p:Platform=x64
 
 `windows/EmulatorShell/bin/x64/Debug/net10.0-windows10.0.22621.0/win-x64/EmulatorShell.exe [avd [emulator arguments]]` 打开管理器或设备，与 macOS 相同。`powershell -ExecutionPolicy Bypass -File windows\build.ps1` 构建 release 版本并安装到 `%LOCALAPPDATA%\Programs\Emulator Shell`，同时创建开始菜单快捷方式。
 
-`powershell -ExecutionPolicy Bypass -File windows\package.ps1` 用 WiX 5（`dotnet tool install --global wix --version 5.0.2`）从 `windows\installer\EmulatorShell.wxs` 构建供其他电脑使用的安装包 `windows\dist\EmulatorShell-<version>-x64.msi`（约 73 MB）。App 和转发器以自包含方式发布，所以电脑上既不需要 .NET 也不需要 Windows App SDK。MSI 按用户安装，无需管理员权限，安装到 `%LOCALAPPDATA%\Programs\Emulator Shell` 并创建开始菜单快捷方式，可在“设置 › 应用”中卸载；更新的版本或同一版本的重新构建会替换已安装的版本。版本号为 `1.0.<number of commits>`，除非用 `-Version` 另行指定。发布需要在项目中设置 `EnableMsixTooling`：否则 `dotnet publish` 会漏掉 App 的 `.pri`，管理器会找不到控件的样式。
+`powershell -ExecutionPolicy Bypass -File windows\package.ps1` 用 WiX 5（`dotnet tool install --global wix --version 5.0.2`）从 `windows\installer\EmulatorShell.wxs` 构建供其他电脑使用的安装包 `windows\dist\EmulatorShell-<version>-x64.msi`（约 73 MB）。App 和转发器以自包含方式发布，所以电脑上既不需要 .NET 也不需要 Windows App SDK。MSI 按用户安装，无需管理员权限，安装到 `%LOCALAPPDATA%\Programs\Emulator Shell` 并创建开始菜单快捷方式，可在“设置 › 应用”中卸载；更新的版本或同一版本的重新构建会替换已安装的版本。开始菜单里的第二个快捷方式“检查 Emulator Shell 开发环境”运行 `windows\installer\CheckSetup.ps1`，对应 DMG 里的“检查开发环境”：检查 SDK、模拟器及其硬件加速、adb、命令行工具、Java、AVD（标出其他处理器的镜像）和已连接的手机，并说明缺什么、怎么装。版本号为 `1.0.<number of commits>`，除非用 `-Version` 另行指定。发布需要在项目中设置 `EnableMsixTooling`：否则 `dotnet publish` 会漏掉 App 的 `.pri`，管理器会找不到控件的样式。
 
 `windows\scripts\make-icon.ps1` 重新绘制 `Assets\AppIcon.ico` 和 `AppIcon.png`。
 
@@ -215,6 +220,8 @@ dotnet build windows/EmulatorShell -p:Platform=x64
 - **键盘**：macOS 菜单快捷键中的 ⌘ 换成 Ctrl：Ctrl+B 返回、Ctrl+Shift+H 主屏幕、Ctrl+Shift+O 概览、Ctrl+L 电源、Ctrl+Alt+↑/↓ 音量、Ctrl+S 截图、Ctrl+←/→ 旋转、Ctrl+Shift+F 折叠、Ctrl+1/2/3 尺寸、Ctrl+=/Ctrl+− 缩放、Ctrl+W 关闭、Ctrl+M 最小化、Ctrl+Shift+2 管理器、Ctrl+Q 退出。窗口的最小化和关闭按钮位于标题栏末端。
 - **菜单**：没有菜单栏。其菜单放在设备标题栏前端的菜单按钮（≡）中，在设备上右键也能打开：模拟器管理器、“设备”和“窗口大小”子菜单、转发器和命令行工具、最小化、关闭和退出。管理器的 ⋯ 按钮中有转发器、命令行工具和退出。
 - **通知区域和跳转列表**：点击通知区域中的 App 图标会打开管理器；其菜单列出每个 AVD 及其状态（选择一个即显示、启动或连接它），并可退出。右键任务栏按钮会列出“模拟器管理器”和每个 AVD。SDK 转发器启动的每台设备都运行在单独的实例中，因此由第一个拿到命名互斥量（`EmulatorShell.Primary.<hash of the app folder>`）的实例显示图标并维护跳转列表；它退出时由下一个实例接手。不带 AVD 的启动（开始菜单、跳转列表、`emulator-shell`）会通过命名管道请该实例显示其管理器，而不是再打开一个。
+- **电视遥控器** 是一个独立窗口，归设备窗口所有（因此始终在设备窗口之上，并随它最小化），并用 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 不出现在任务栏、不抢焦点。吸附时，设备窗口每次移动和调整大小（包括拖动中的每一步）都会把它放回旁边。
+- **透明窗口** 在系统切换浅色/深色时会被重新填上旧主题的窗口底色（电视四周出现一圈白边），所以主题一变，透明背景和 DWM 设置都会立即重新应用一次，并在 0.4 秒和 1.5 秒后各再应用一次。
 - **拖动** 外框或某个栏时，窗口每一帧都跟随指针移动。系统的移动循环（在标题区域发送 `WM_NCLBUTTONDOWN`）从 XAML 的按下事件启动时，移动量与指针的移动毫无关系。
 - **物理设备** 与 macOS 相同（见“物理设备”一节），Windows 特有的部分如下：
   - 设备列表从管理器（或其他显示手机的界面）打开时开始跟踪 `adb track-devices`：为单个模拟器打开的 App 实例不运行自己的跟踪器。Windows 上的 adb 写的是 "\r\n"，而每条报告的长度只计算 "\n"，因此在拆分报告前先去掉 "\r"；如果某条报告仍不以长度开头，就启动一个新的跟踪器。

@@ -318,6 +318,8 @@ sealed record Avd(string Id, string Folder, IReadOnlyDictionary<string, string> 
     public string? DeviceTypeId => Config.GetValueOrDefault("hw.device.name");
     public string Manufacturer => Config.GetValueOrDefault("hw.device.manufacturer") ?? "";
     public string? Sysdir => Config.GetValueOrDefault("image.sysdir.1");
+    /// An Android TV or Google TV device, by its system image.
+    public bool IsTv => ((Config.GetValueOrDefault("tag.id") ?? "") + (Sysdir ?? "")).Contains("tv");
     public bool IsColdBoot => Config.GetValueOrDefault("fastboot.forceColdBoot") == "yes";
     public bool IsLandscape => Config.GetValueOrDefault("hw.initialOrientation") == "landscape";
 

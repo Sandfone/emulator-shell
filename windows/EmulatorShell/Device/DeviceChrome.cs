@@ -13,7 +13,7 @@ using PostureValue = Android.Emulation.Control.Posture.Types.PostureValue;
 
 namespace EmulatorShell;
 
-enum DeviceAction { Close, Minimize, Screenshot, SendClipboard, Record, RotateLeft, RotateRight, ToggleFold }
+enum DeviceAction { Close, Minimize, Screenshot, SendClipboard, Record, RotateLeft, RotateRight, ToggleFold, ToggleRemote }
 
 /// The controls around the device, inside its window: Back / Home / Recents in a pill under the device,
 /// always shown, and a title bar with the remaining buttons that appears while the pointer is near the
@@ -66,6 +66,8 @@ sealed class DeviceChrome
     /// A physical device: no rotate buttons (it turns when it is turned), a record button instead.
     private readonly bool physical;
     private readonly ToolbarButton? recordButton;
+    /// A TV's button that shows and hides its remote.
+    private readonly ToolbarButton? remoteButton;
     /// While recording: when it started, and the badge that shows for how long while the title bar is hidden.
     private DateTime? recordingSince;
     private readonly Border recordBadge;
@@ -92,8 +94,9 @@ sealed class DeviceChrome
     private readonly List<List<ToolbarButton>> droppableButtons = [];
     private bool wasActive = true;
 
-    /// `foldable` adds the posture rail; `physical` is a phone mirrored through scrcpy.
-    public DeviceChrome(DeviceWindow window, string deviceName, string subtitle, bool foldable, bool physical = false)
+    /// `foldable` adds the posture rail; `physical` is a phone mirrored through scrcpy; `tv` adds the button for
+    /// the remote.
+    public DeviceChrome(DeviceWindow window, string deviceName, string subtitle, bool foldable, bool physical = false, bool tv = false)
     {
         this.window = window;
         this.physical = physical;
@@ -128,6 +131,15 @@ sealed class DeviceChrome
             titleButtons.AddRange(volume);
             titleButtons.Add(power);
             droppableButtons.AddRange([volume, [power], [recordButton], [screenshot]]);
+        }
+        else if (tv)
+        {
+            remoteButton = ActionButton("\uE8AF", "遥控器", null, DeviceAction.ToggleRemote);
+            titleButtons.Add(remoteButton);
+            titleButtons.AddRange(rotate);
+            titleButtons.AddRange(volume);
+            titleButtons.Add(power);
+            droppableButtons.AddRange([volume, [power], rotate, [screenshot], [remoteButton]]);
         }
         else
         {
@@ -281,15 +293,16 @@ sealed class DeviceChrome
     private static Rect Bounds(FrameworkElement element) =>
         new(Canvas.GetLeft(element), Canvas.GetTop(element), element.Width, element.Height);
 
-    /// Places the bars in `box` around `device` (both in the container's coordinates): the title bar and the
-    /// pill as wide as the device, the rail beside it.
+    /// Places the bars in `box` around `device` (both in the container's coordinates): the title bar as wide
+    /// as its contents need, up to the device's width, and the pill centred under the device, the rail beside it.
     public void Layout(Rect device, Rect box)
     {
         this.box = box;
         this.device = device;
         var middle = device.X + device.Width / 2;
-        FitTitleBar(device.Width);
-        Place(titleBar, device.X, box.Y, device.Width, BarHeight);
+        var titleWidth = TitleWidth;
+        FitTitleBar(titleWidth);
+        Place(titleBar, TitleX(titleWidth), box.Y, titleWidth, BarHeight);
         titleShift.Y = titleVisible ? 0 : -RevealOffset;
         Place(pill, Math.Round(middle - PillWidth / 2), box.Bottom - BarHeight, PillWidth, BarHeight);
         hudLabel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -441,18 +454,51 @@ sealed class DeviceChrome
 
     // Building
 
-    /// The bar is as wide as the device, so on a small one what does not fit is left out: first the name,
-    /// then the volume keys and power (also on the frame's side buttons and in the context menu), then the
-    /// rotate buttons, then fold, then screenshot. The menu, the window buttons and "More" always stay.
+    /// Labels wider than this are trimmed rather than widen the bar.
+    private const double MaxLabelWidth = 220;
+    /// Between the device's name and the first button where the device is wide enough for it; on a narrow one
+    /// the gap shrinks to `MinLabelGap` (the labels' margin) before the name is left out.
+    private const double LabelGap = 72;
+    private const double MinLabelGap = 8;
+
+    /// The bar's width besides its labels and buttons: the menu button, the window buttons, the margins.
+    private static double TitleChrome(int buttons) => 6 + 32 + buttons * 32 + (buttons - 1) * 2 + 8 + 7 + 2 * 32 + 2 + 6 + 2;
+
+    /// Room for every button and the device's name, but no more than the device is wide: a landscape TV need
+    /// not have a bar as long as its screen.
+    private double TitleWidth
+    {
+        get
+        {
+            double labels = 0;
+            foreach (var label in titleLabels.Children.OfType<TextBlock>())
+            {
+                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                labels = Math.Max(labels, Math.Ceiling(label.DesiredSize.Width));
+            }
+            var wanted = TitleChrome(titleButtons.Count) + 4 + Math.Max(50, Math.Min(MaxLabelWidth, labels)) + LabelGap;
+            return Math.Min(device.Width, Math.Ceiling(wanted));
+        }
+    }
+
+    /// Where a bar narrower than the device is centred, in the container's coordinates: the pointer's x when
+    /// the bar last appeared, so that it opens where the pointer is. Null centres it over the device.
+    private double? titleAnchorX;
+
+    private double TitleX(double width)
+    {
+        var centre = titleAnchorX ?? device.X + device.Width / 2;
+        return Math.Round(Math.Min(Math.Max(centre - width / 2, device.X), device.Right - width));
+    }
+
+    /// On a device narrower than the bar's contents what does not fit is left out: first the name, then the
+    /// volume keys and power (also on the frame's side buttons and in the context menu), then the rotate
+    /// buttons, then screenshot. The menu, the window buttons and "More" always stay.
     private void FitTitleBar(double width)
     {
         var hidden = new List<ToolbarButton>();
         var showsLabels = true;
-        double Needed()
-        {
-            var count = titleButtons.Count - hidden.Count;
-            return 6 + 32 + (showsLabels ? 4 + 50 + 8 : 2) + count * 32 + (count - 1) * 2 + 8 + 7 + 2 * 32 + 2 + 6 + 2;
-        }
+        double Needed() => TitleChrome(titleButtons.Count - hidden.Count) + (showsLabels ? 4 + 50 + MinLabelGap : 2);
         if (Needed() > width) showsLabels = false;
         foreach (var group in droppableButtons)
         {
@@ -476,7 +522,15 @@ sealed class DeviceChrome
         return button;
     }
 
-    private ToolbarButton ActionButton(string glyph, string label, string shortcut, DeviceAction action, bool mirrored = false)
+    /// Marks the remote button while the remote shows.
+    public void ShowRemoteState(bool shown)
+    {
+        if (remoteButton == null) return;
+        remoteButton.IsOn = shown;
+        remoteButton.Update("\uE8AF", shown ? "隐藏遥控器" : "显示遥控器", null);
+    }
+
+    private ToolbarButton ActionButton(string glyph, string label, string? shortcut, DeviceAction action, bool mirrored = false)
     {
         var button = new ToolbarButton(glyph, label, shortcut, mirrored: mirrored);
         button.Pressed += pressed => { if (!pressed) Action?.Invoke(action); };
@@ -545,6 +599,10 @@ sealed class DeviceChrome
         // A hidden bar must not take clicks in the empty room it leaves.
         if (visible)
         {
+            // Comes in under the pointer, rising into place rather than also sliding sideways.
+            var pointer = Native.CursorPosition;
+            titleAnchorX = window.FromScreen(pointer.X, pointer.Y).X;
+            Canvas.SetLeft(titleBar, TitleX(titleBar.Width));
             titleBar.Visibility = Visibility.Visible;
             ShapeChanged?.Invoke();
         }
@@ -568,7 +626,12 @@ sealed class DeviceChrome
 
     // More
 
-    public void OpenMoreForTest() => ToggleMore();
+    /// Opens the "More" flyout, at page (a page's name, e.g. "Network") when one is given.
+    public void OpenMoreForTest(string page = "")
+    {
+        ToggleMore();
+        if (page.Length > 0 && (flyout as Flyout)?.Content is MorePanel panel) panel.OpenForTest(page);
+    }
 
     public void OpenMenuForTest() => ToggleMenu();
 

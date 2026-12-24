@@ -132,8 +132,10 @@ binary then becomes `emulator.real`).
 A device window is one borderless window holding the device, the room above it for the title bar
 (kept even while the bar is hidden) and the button pill below it, and for a foldable room on either
 side for the posture rail (on the right; the left is as wide, so the device stays centred), so its
-size is everything it shows. The bars do not scale and are as wide as the device: on a narrow one the
-title bar leaves out the device name, then the volume and power buttons (also on the frame and in
+size is everything it shows. The bars do not scale. The title bar is as wide as its buttons and the
+device name need (72 pt between them), up to the device's width; narrower than the device, it appears
+centred under the pointer, within the device's edges. On a narrow device the gap shrinks to 8 pt, then
+the title bar leaves out the device name, then the volume and power buttons (also on the frame and in
 the Device menu), then rotate and screenshot; the window buttons at its leading edge and "More" always
 stay. Those are the system's close (the same as ⌘W), minimize (⌘M) and zoom buttons; zoom is greyed
 out, since a device window has no full screen and its sizes are in the Window menu. An 8 pt transparent margin
@@ -184,11 +186,24 @@ The ⋯ button in a device's title bar opens a panel of emulator features, all t
 | 亮度 | Screen backlight | `setBrightness` / `getBrightness` |
 | 快照 | List, save, restore and delete snapshots | `SnapshotService` |
 | 折叠姿态 | The postures in the AVD's `hw.sensor.posture_list` (closed, half-open, open, flipped, tent); foldables only (`hw.sensor.hinge=yes`) | `setPosture` |
+| 网络 | Airplane mode, Wi‑Fi, mobile data and (Android 14 and later, on devices with one) Ethernet switches; the network's speed and latency. A switch changes at once and turns back only if the device never gets there | `adb shell cmd connectivity airplane-mode` / `svc wifi` / `svc data` / `service call ethernet 13`; `adb emu network speed` / `delay` / `status` |
 
 The emulator's own extended-controls window is not offered: a headless emulator has no Qt UI, and
 `UiController.showExtendedControls` makes it crash.
 
 The popover closes itself on clicks outside it, Esc, or when the app goes to the background.
+
+## TV remote
+
+A TV (an Android TV or Google TV system image) has a remote in a small window of its own beside the device:
+power, a directional pad with OK, back, home, settings, rewind, play/pause, fast forward and volume. The title bar's
+遥控器 button shows or hides it, for every TV from then on. The pin at its top docks it (beside the TV, on the right
+unless the screen has no room there, following the TV as it moves; dragging it drags the TV) or frees it (it stays
+where it is dragged). It never takes the keyboard focus from the device. Settings, mute and the media keys, which
+the emulator's `sendKey` cannot send by name, go through `adb shell input keyevent` when released. OK is
+`DPAD_CENTER`, not ENTER, which would submit the TV keyboard's form instead of typing the highlighted key: on macOS
+it goes through adb too, a short press however long it is held; on Windows it is sent down and up by its input
+code (232), so holding it is a long press.
 
 ## How it renders
 
@@ -427,7 +442,10 @@ release and installs it in `%LOCALAPPDATA%\Programs\Emulator Shell` with a Start
 --version 5.0.2`) from `windows\installer\EmulatorShell.wxs`. The app and the forwarder are published
 self-contained, so the PC needs neither .NET nor the Windows App SDK. The MSI installs per user, without an
 administrator, into `%LOCALAPPDATA%\Programs\Emulator Shell` with a Start menu shortcut, and uninstalls from
-Settings › Apps; a newer version, or a rebuild of the same one, replaces what is installed. The version is
+Settings › Apps; a newer version, or a rebuild of the same one, replaces what is installed. A second Start menu
+shortcut, 检查 Emulator Shell 开发环境, runs `windows\installer\CheckSetup.ps1`, the twin of the DMG's
+检查开发环境: SDK, emulator and its hardware acceleration, adb, command-line tools, Java, AVDs (marking those for
+another processor) and connected phones, with how to install what is missing. The version is
 `1.0.<number of commits>` unless `-Version` says otherwise. Publishing needs `EnableMsixTooling` in the project:
 without it `dotnet publish` leaves out the app's `.pri`, and the manager fails to find the controls' styles.
 
@@ -472,6 +490,13 @@ without it `dotnet publish` leaves out the app's `.pri`, and the manager fails t
   so one copy, the first to take a named mutex (`EmulatorShell.Primary.<hash of the app folder>`), shows the icon
   and keeps the jump list; the next takes over when it quits. A launch without an AVD (the Start menu, the jump
   list, `emulator-shell`) asks that copy, over a named pipe, to show its manager instead of opening another.
+- **TV remote**: a window of its own owned by the device window (so it stays above it and minimizes with it), kept
+  out of the taskbar and from taking the focus with `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`. Docked, it is placed
+  beside the device window on every move and resize, a drag's steps included. OK goes over gRPC by its input code
+  (232, `DPAD_CENTER` on the emulator's keyboard), down and up like the arrows, so holding it is a long press.
+- **See-through windows** were filled with the old theme's window colour when the system switched between light
+  and dark (a white band round a TV), so on that switch the clear backdrop and the DWM settings are applied again,
+  at once and 0.4 s and 1.5 s later.
 - **Dragging** the frame or a bar moves the window with the pointer on every frame. The system's move loop
   (`WM_NCLBUTTONDOWN` on the caption), started from a XAML press, moved it by amounts unrelated to the pointer's.
 - **Physical devices** work as on macOS (see Physical devices), with Windows' own parts:
