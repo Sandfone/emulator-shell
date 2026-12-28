@@ -61,7 +61,7 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
     private var box = CGRect.zero
     private var device = CGRect.zero
     private let foldable: Bool
-    /// A physical device: no rotate buttons (it turns when it is turned), a record button instead.
+    /// A physical device: no rotate buttons (it turns when it is turned).
     private let physical: Bool
     private var recordButton: ToolbarButton?
     /// A TV's button that shows and hides its remote.
@@ -244,8 +244,11 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         detail.textColor = .secondaryLabelColor
         detail.lineBreakMode = .byTruncatingTail
         titleLabels = [name, detail]
-        let labels = NSStackView(views: [name, detail])
+        // In the centre gravity area: the bar's stack can stretch this one to its full height, and the
+        // default top area would then put the two lines above the buttons' centre.
+        let labels = NSStackView()
         labels.orientation = .vertical
+        labels.setViews([name, detail], in: .center)
         labels.alignment = .leading
         labels.spacing = 1
         labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -259,19 +262,19 @@ final class DeviceChrome: NSObject, NSPopoverDelegate {
         let volume = [keyButton("speaker.wave.1", "音量 −", "⌥⌘↓", "AudioVolumeDown", size: 32),
                       keyButton("speaker.wave.3", "音量 +", "⌥⌘↑", "AudioVolumeUp", size: 32)]
         let power = keyButton("power", "电源", "⌘L", "Power", size: 32)
+        let record = actionButton("record.circle", "录屏", "⇧⌘R", .record)
+        recordButton = record
         if physical {
-            let record = actionButton("record.circle", "录屏", "⇧⌘R", .record)
-            recordButton = record
             titleButtons = [screenshot, record] + volume + [power]
             droppableButtons = [volume, [power], [record], [screenshot]]
         } else if tv {
             let remote = actionButton("av.remote", "遥控器", nil, .toggleRemote)
             remoteButton = remote
-            titleButtons = [screenshot, remote] + rotate + volume + [power]
-            droppableButtons = [volume, [power], rotate, [screenshot], [remote]]
+            titleButtons = [screenshot, record, remote] + rotate + volume + [power]
+            droppableButtons = [volume, [power], rotate, [record], [screenshot], [remote]]
         } else {
-            titleButtons = [screenshot] + rotate + volume + [power]
-            droppableButtons = [volume, [power], rotate, [screenshot]]
+            titleButtons = [screenshot, record] + rotate + volume + [power]
+            droppableButtons = [volume, [power], rotate, [record], [screenshot]]
         }
         let more = ToolbarButton(symbol: "ellipsis", label: "更多功能", shortcut: nil, size: 32)
         more.onPress = { [weak self] pressed in if pressed { self?.toggleMore() } }

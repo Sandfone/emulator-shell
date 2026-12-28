@@ -30,6 +30,18 @@ Windows 上只认 `%ANDROID_HOME%`、`%ANDROID_SDK_ROOT%` 和 `%LOCALAPPDATA%\An
 - **Windows**：点通知区域图标总是打开管理器，有设备窗口开着也一样（`App.xaml.cs` 里 `tray.Clicked += ShowManager`）。
   要对齐的话，可以改成有设备窗口时把它们拉到前面，管理器只从图标菜单和跳转列表的“模拟器管理器”打开。
 
+### 模拟器录屏
+
+macOS 上的做法（`ScreenRecorder.swift` 里的 `EmulatorRecorder`，`DeviceSession.swift` 的“Recording”一节）：
+
+- 模拟器窗口的悬浮标题栏有“录屏”按钮（电视也有），⇧⌘R 和右键菜单也能开始、停止；录制中按钮变红，标题栏隐藏时设备上方显示时长，
+  存到桌面 `<avd>_<date>.mp4`，点提示在访达中显示。
+- 不另开帧流：直接用窗口已经在收的帧，到达时拷出来交给物理设备也在用的录制器（H.264 + AAC 的 MP4），尺寸等于窗口显示的像素。
+  转动、折叠后加黑边放进第一帧的尺寸；折叠动画期间停在最后一帧，跳过刚点亮的屏幕送来的花屏帧。
+- 声音用 App 自己播放的 `streamAudio` 包。模拟器只在设备有声音时发包，录制器（两种设备共用）把包首尾相接，没有包的时段补静音。
+
+Windows 的 `DeviceChrome.cs` 只给物理设备放录屏按钮，模拟器窗口不能录屏。
+
 ## Windows 已有，macOS 还没有
 
 ### 常驻图标和快速启动列表

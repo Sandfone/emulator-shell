@@ -1,6 +1,7 @@
 import Accelerate
 import AVFoundation
 import CoreVideo
+import IOSurface
 
 /// Writes a device's screen, and its sound when it has some, to an MP4 file.
 ///
@@ -20,7 +21,16 @@ final class ScreenRecorder: @unchecked Sendable {
     private var started = false
     private var finished = false
     private var lastVideoTime = CMTime.negativeInfinity
+    /// The last frame written, written again as the file ends: frames come only when the screen changes, and
+    /// a track that ended with the last of them would leave the end of the video without a picture.
+    private var lastBuffer: CVPixelBuffer?
     private var audioFormat: CMAudioFormatDescription?
+    /// Where the sound track has got to: the packets are laid end to end from the first frame, and the
+    /// stretches with none (an emulator sends sound only while the device plays some) filled with silence.
+    private var audioEnd: CMTime?
+    /// How far a packet may be from where the track has got to and still go there; further ahead, silence
+    /// fills the gap; further behind, it is dropped.
+    private static let audioSlack = CMTime(value: 1, timescale: 10)
 
     /// `size` is the first frame's; `withAudio` adds a sound track for 48 kHz 16-bit stereo samples.
     init(url: URL, size: CGSize, withAudio: Bool) throws {
@@ -41,6 +51,8 @@ final class ScreenRecorder: @unchecked Sendable {
             ] as [String: Any],
         ])
         video.expectsMediaDataInRealTime = true
+        // The default (600) gives frames that come within 1.7 ms of each other the same time.
+        video.mediaTimeScale = 60_000
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width,
@@ -71,11 +83,14 @@ final class ScreenRecorder: @unchecked Sendable {
 
     /// A decoded frame (32-bit BGRA), at `time` on the host clock.
     func append(_ frame: CVPixelBuffer, at time: CMTime) {
+        // On the track's own scale, so that a frame's time is one the file can tell from the last one's.
+        let time = CMTimeConvertScale(time, timescale: video.mediaTimeScale, method: .roundTowardPositiveInfinity)
         queue.async { [self] in
             guard !finished, writer.status == .writing else { return }
             if !started {
                 writer.startSession(atSourceTime: time)
                 started = true
+                audioEnd = time
             }
             guard time > lastVideoTime, video.isReadyForMoreMediaData else { return }
             let buffer: CVPixelBuffer
@@ -86,16 +101,50 @@ final class ScreenRecorder: @unchecked Sendable {
                 guard let fitted = fit(frame) else { return }
                 buffer = fitted
             }
-            if adaptor.append(buffer, withPresentationTime: time) { lastVideoTime = time }
+            if adaptor.append(buffer, withPresentationTime: time) {
+                lastVideoTime = time
+                lastBuffer = buffer
+            }
         }
     }
 
-    /// 16-bit interleaved stereo samples at 48 kHz, the first of them at `time` on the host clock.
+    /// 16-bit interleaved stereo samples at 48 kHz, the first of them at about `time` on the host clock.
     func appendAudio(_ samples: Data, at time: CMTime) {
         queue.async { [self] in
-            guard !finished, started, let audio, audio.isReadyForMoreMediaData, time >= .zero,
-                  let buffer = makeAudioBuffer(samples, at: time) else { return }
-            audio.append(buffer)
+            guard !finished, started, audio != nil, let end = audioEnd else { return }
+            let offset = CMTimeSubtract(time, end)
+            if offset > Self.audioSlack {
+                // A gap: no sound came for a while.
+                appendSilence(until: time)
+            } else if offset < CMTimeMultiply(Self.audioSlack, multiplier: -1) {
+                // Ahead of the clock (a burst): laid down, it would run ahead of the picture.
+                return
+            }
+            appendSamples(samples, at: audioEnd ?? time)
+        }
+    }
+
+    /// Appends the samples at `time`, where the track has got to, waiting a moment for the writer to take them.
+    private func appendSamples(_ samples: Data, at time: CMTime) {
+        guard let audio, let buffer = makeAudioBuffer(samples, at: time) else { return }
+        var waited = 0
+        while !audio.isReadyForMoreMediaData, waited < 100, writer.status == .writing {
+            usleep(10_000)
+            waited += 1
+        }
+        guard audio.isReadyForMoreMediaData, audio.append(buffer) else { return }
+        audioEnd = CMTimeAdd(time, CMTime(value: CMTimeValue(samples.count / 4), timescale: 48_000))
+    }
+
+    /// Silence from where the sound track has got to until `time`, in pieces of up to ten seconds.
+    private func appendSilence(until time: CMTime) {
+        while let end = audioEnd, end < time {
+            let frames = min(Int((CMTimeGetSeconds(CMTimeSubtract(time, end)) * 48_000).rounded(.up)), 480_000)
+            guard frames > 0 else { return }
+            let before = audioEnd
+            appendSamples(Data(count: frames * 4), at: end)
+            // Not taken: give up rather than spin.
+            if audioEnd == before { return }
         }
     }
 
@@ -110,9 +159,16 @@ final class ScreenRecorder: @unchecked Sendable {
                     try? FileManager.default.removeItem(at: url)
                     return continuation.resume(returning: false)
                 }
+                let time = CMTimeConvertScale(time, timescale: video.mediaTimeScale, method: .roundTowardPositiveInfinity)
+                if time > lastVideoTime, let lastBuffer, video.isReadyForMoreMediaData,
+                   adaptor.append(lastBuffer, withPresentationTime: time) {
+                    lastVideoTime = time
+                }
+                // The sound lasts as long as the picture, silent at the end if the device was.
+                appendSilence(until: lastVideoTime)
                 video.markAsFinished()
                 audio?.markAsFinished()
-                if time > lastVideoTime { writer.endSession(atSourceTime: time) }
+                writer.endSession(atSourceTime: lastVideoTime)
                 writer.finishWriting { [writer] in
                     if writer.status != .completed { Log.error("recording failed: \(writer.error.map { "\($0)" } ?? "unknown")") }
                     continuation.resume(returning: writer.status == .completed)
@@ -189,3 +245,118 @@ final class ScreenRecorder: @unchecked Sendable {
         return desktop.appendingPathComponent("\(safe)_\(formatter.string(from: Date())).\(ext)")
     }
 }
+
+/// An emulator's recording, fed by the screen and sound streams the window already has open: asking the
+/// emulator for frames of another size as well would make it scale twice. Lives as long as its session;
+/// `start` and `stop` come from the main thread, frames and sound from the streams' threads.
+///
+/// A frame's pixels last only for the call that hands them over, and the encoder reads them later, so each
+/// is copied (RGBA to BGRA) into a buffer of the recording's own.
+final class EmulatorRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var box: RecorderBox?
+    private var clock = HostClockMapper()
+    private var buffers: (pool: CVPixelBufferPool, width: Int, height: Int)?
+    /// For a foldable: whether it is closed, which shows the outer display. Frames of the other display keep
+    /// coming for a moment after it folds; they are left out, as the window leaves them out.
+    private var folded: Bool?
+    /// While a foldable folds or unfolds: no frames are recorded (see `setHolding`).
+    private var holding = false
+
+    var isRecording: Bool { lock.withLock { box != nil } }
+
+    /// Starts a recording to `url`; its file is made with the next frame, whose size the video keeps.
+    func start(url: URL, withAudio: Bool, folded: Bool?) {
+        lock.withLock {
+            box = RecorderBox(url: url, withAudio: withAudio)
+            clock.reset()
+            self.folded = folded
+        }
+    }
+
+    /// Ends the recording, if one runs, and returns it to be finished.
+    func stop() -> RecorderBox? {
+        lock.withLock {
+            defer { box = nil; buffers = nil }
+            return box
+        }
+    }
+
+    func setFolded(_ folded: Bool) {
+        lock.withLock { if self.folded != nil { self.folded = folded } }
+    }
+
+    /// Holds the recording at its last frame, e.g. while the window plays a fold.
+    func setHolding(_ holding: Bool) {
+        lock.withLock { self.holding = holding }
+    }
+
+    /// A frame from the screen stream.
+    func append(_ frame: RawFrame) {
+        lock.lock()
+        guard let box, !holding, folded.map({ $0 == frame.folded }) ?? true,
+              let buffer = makeBuffer(width: frame.width, height: frame.height) else { return lock.unlock() }
+        // The emulator stamps frames when it makes them, which spaces them more evenly than their arrival.
+        let time = frame.timestampUs > 0 ? clock.hostTime(pts: Int64(frame.timestampUs)) : ScreenRecorder.now
+        lock.unlock()
+        Self.copy(frame.pixels, width: frame.width, height: frame.height, rowBytes: frame.width * 4, swapsRedAndBlue: true, into: buffer)
+        box.append(buffer, at: time)
+    }
+
+    /// The frame shown now (BGRA, read where it is), which starts the file at once: another comes only when
+    /// the screen changes.
+    func append(_ surface: IOSurface) {
+        lock.lock()
+        guard let box, let buffer = makeBuffer(width: surface.width, height: surface.height) else { return lock.unlock() }
+        lock.unlock()
+        surface.lock(options: .readOnly, seed: nil)
+        Self.copy(surface.baseAddress, width: surface.width, height: surface.height, rowBytes: surface.bytesPerRow,
+                  swapsRedAndBlue: false, into: buffer)
+        surface.unlock(options: .readOnly, seed: nil)
+        box.append(buffer, at: ScreenRecorder.now)
+    }
+
+    /// A packet from the sound stream: 16-bit interleaved stereo at 48 kHz. They come every 10 ms or so while
+    /// the device plays something and hardly at all otherwise; the recorder fills the gaps with silence.
+    func appendAudio(_ samples: Data) {
+        let frames = samples.count / 4
+        guard frames > 0, let box = lock.withLock({ box }) else { return }
+        // When the packet began, judging by its arrival.
+        box.appendAudio(samples, at: CMTimeSubtract(ScreenRecorder.now, CMTime(value: CMTimeValue(frames), timescale: 48_000)))
+    }
+
+    /// A buffer of the frame's size from a pool kept for that size; called with the lock held.
+    private func makeBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        if buffers?.width != width || buffers?.height != height {
+            var pool: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(nil, nil, [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+            ] as CFDictionary, &pool)
+            guard let pool else { return nil }
+            buffers = (pool, width, height)
+        }
+        var buffer: CVPixelBuffer?
+        guard let pool = buffers?.pool else { return nil }
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+        return buffer
+    }
+
+    private static func copy(_ pixels: UnsafeRawPointer, width: Int, height: Int, rowBytes: Int, swapsRedAndBlue: Bool,
+                             into buffer: CVPixelBuffer) {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let target = CVPixelBufferGetBaseAddress(buffer) else { return }
+        var source = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: pixels), height: vImagePixelCount(height),
+                                   width: vImagePixelCount(width), rowBytes: rowBytes)
+        var destination = vImage_Buffer(data: target, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                        rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+        // Alpha forced opaque, as on screen: the guest framebuffer's is not meaningful.
+        let order: [UInt8] = swapsRedAndBlue ? [2, 1, 0, 3] : [0, 1, 2, 3]
+        let opaque: [UInt8] = [0, 0, 0, 255]
+        vImagePermuteChannelsWithMaskedInsert_ARGB8888(&source, &destination, order, 0x1, opaque, vImage_Flags(kvImageNoFlags))
+    }
+}
+

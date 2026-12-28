@@ -93,7 +93,9 @@ final class DeviceSession {
     private let openSkin: DeviceSkin
     private let closedSkin: DeviceSkin?
     /// Whether a foldable with `closedSkin` is closed, which shows that skin.
-    private var isClosed = false
+    private var isClosed = false {
+        didSet { recorder.setFolded(isClosed) }
+    }
     /// Whether an open foldable is half open, which turns the half left of its hinge toward the viewer by
     /// `halfOpenAngle`, about as Xcode's iPhone Duo shows its "Partially Open".
     private var halfOpen = false
@@ -112,7 +114,15 @@ final class DeviceSession {
     /// that has not been moved meanwhile puts it back exactly, without rounding creeping in.
     private var unfoldsTo: (closed: CGPoint, open: CGPoint)?
     /// From a posture change until its animation has ended (it starts once its pictures are drawn).
-    private var folding = false
+    private var folding = false {
+        didSet {
+            guard folding != oldValue else { return }
+            // A recording keeps its last frame meanwhile, as the window does: the display entered sends a
+            // garbled frame or two as it turns on. It goes on from the frame the live view takes over with.
+            recorder.setHolding(folding)
+            if !folding, let lastSurface { recorder.append(lastSurface) }
+        }
+    }
     /// Tells a fold whose pictures are being drawn whether another has come since.
     private var foldID = 0
     private var liveTargetDrawing = false
@@ -142,6 +152,13 @@ final class DeviceSession {
     /// The device's sound, when this app plays it (see `DeviceAudio`).
     private var audio: DeviceAudio?
     private var audioTask: Task<Void, Never>?
+    /// Records the screen and sound streams on request (see `toggleRecording`); a physical device's
+    /// recording is its store's.
+    private let recorder = EmulatorRecorder()
+    /// When the recording running started.
+    private var recordingSince: Date?
+    /// A stopped recording's file being completed, which quitting waits for.
+    private var savingRecording: Task<Void, Never>?
     /// Device input, sent strictly in order: separate Tasks may run out of order and swap a key's down and up.
     private var input: AsyncStream<@Sendable () async -> Void>.Continuation?
     /// Counterclockwise quarter turns the emulator reports the device is held at.
@@ -267,6 +284,7 @@ final class DeviceSession {
                 try? await Task.pause(for: .milliseconds(100))
             }
             sessions.forEach { $0.emulator?.terminate() }
+            for session in sessions { await session.savingRecording?.value }
             done()
         }
     }
@@ -282,6 +300,7 @@ final class DeviceSession {
     /// Ends the screen, posture, sound and clipboard streams, so nothing is drawn, played or synced while the
     /// emulator shuts down.
     private func closeStreams() {
+        stopRecording()
         streamTask?.cancel()
         streamTask = nil
         postureTask?.cancel()
@@ -882,6 +901,7 @@ final class DeviceSession {
         exitWatch = nil
         physical?.stream.removeSinks(AnyHashable(ObjectIdentifier(self)))
         heldFrames = []
+        stopRecording()
         tasks.forEach { $0.cancel() }
         streamTask?.cancel()
         postureTask?.cancel()
@@ -930,8 +950,10 @@ final class DeviceSession {
 
         let counter = FrameCounter()
         let pool = SurfacePool()
+        let recorder = recorder
         try await client.streamScreen(width: side, height: side, shared: sharedFrames) { [weak self] frame in
             counter.noteShape(frame)
+            recorder.append(frame)
             let surface = pool.write(frame)
             counter.tick(frame, shown: surface != nil)
             guard let surface else { return }
@@ -988,7 +1010,8 @@ final class DeviceSession {
         case .rotateRight: rotate(by: -1)
         case .toggleFold: toggleFold()
         case .toggleRemote: TvRemote.isShown.toggle()
-        case .record: physical.map { $0.store?.toggleRecording($0.id) }
+        case .record:
+            if let physical { physical.store?.toggleRecording(physical.id) } else { toggleRecording() }
         case .sendClipboard:
             guard let physical, let store = physical.store else { break }
             SendTextPrompt.show(deviceName: avd.name, in: nil) { [weak self] text in
@@ -1005,9 +1028,9 @@ final class DeviceSession {
         switch command {
         case .action(.toggleFold): return closedSkin != nil
         case .action(.toggleRemote): return isTv
-        // A phone turns when it is turned; recording is for phones for now.
+        // A phone turns when it is turned.
         case .action(.rotateLeft), .action(.rotateRight): return physical == nil
-        case .action(.record), .action(.sendClipboard): return physical != nil
+        case .action(.sendClipboard): return physical != nil
         default: return true
         }
     }
@@ -1168,9 +1191,13 @@ final class DeviceSession {
     private func playAudio(client: EmulatorClient) {
         guard let audio else { return }
         audioTask?.cancel()
+        let recorder = recorder
         audioTask = Task.detached {
             do {
-                try await client.streamAudio(sampleRate: DeviceAudio.sampleRate) { audio.play($0) }
+                try await client.streamAudio(sampleRate: DeviceAudio.sampleRate) { samples in
+                    audio.play(samples)
+                    recorder.appendAudio(samples)
+                }
             } catch {
                 if !Task.isCancelled { Log.error("audio stream ended: \(error)") }
             }
@@ -1478,6 +1505,40 @@ final class DeviceSession {
             } catch {
                 Log.error("screenshot failed: \(error)")
             }
+        }
+    }
+
+    // MARK: - Recording
+
+    /// Starts or stops recording the device's screen, with its sound when this app plays it, to an MP4 on
+    /// the Desktop. The video is as large as the frames the window is shown (on a Retina screen, its pixels).
+    private func toggleRecording() {
+        if recordingSince != nil {
+            stopRecording()
+        } else {
+            startRecording()
+        }
+    }
+
+    private func startRecording() {
+        guard client != nil, state == .booting || state == .running else { return }
+        let url = ScreenRecorder.desktopURL(name: avd.id, extension: "mp4")
+        recorder.start(url: url, withAudio: audio != nil, folded: closedSkin == nil ? nil : isClosed)
+        if let lastSurface { recorder.append(lastSurface) }
+        recordingSince = Date()
+        chrome?.setRecording(since: recordingSince)
+        Log.info("recording \(avd.id) to \(url.path)")
+    }
+
+    /// Stops the recording, if one runs, and says where the file went once it is complete.
+    private func stopRecording() {
+        guard let box = recorder.stop() else { return }
+        recordingSince = nil
+        chrome?.setRecording(since: nil)
+        savingRecording = Task { [weak self] in
+            let saved = await box.finish()
+            Log.info(saved ? "recording saved to \(box.url.path)" : "recording had no frames; nothing saved")
+            self?.showToast(saved ? "录屏已存到桌面，点按在访达中显示" : "录屏没有内容，没有保存", url: saved ? box.url : nil)
         }
     }
 

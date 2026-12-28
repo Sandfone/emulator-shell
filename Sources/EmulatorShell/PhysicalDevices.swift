@@ -481,7 +481,8 @@ final class PhysicalDeviceStore {
         let saved = await box.finish()
         let text = saved ? (reason.map { "\($0)，录屏已存到桌面" } ?? "录屏已存到桌面") : "录屏没有内容，没有保存"
         if let session = sessions[id] {
-            session.showToast(text, url: saved ? url : nil)
+            // The window's toast reveals the file when clicked; the manager's has a button for it.
+            session.showToast(saved ? text + "，点按在访达中显示" : text, url: saved ? url : nil)
         } else {
             toast = Toast(text: text, url: saved ? url : nil, isError: !saved)
         }

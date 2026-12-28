@@ -169,7 +169,8 @@ script) is rewritten on opening the manager.
   the band above the device that shows it; it hides on release unless the pointer is in that band.
 - Typing: printable ASCII, Enter, Tab, Backspace, Delete, arrows, Home/End, Page Up/Down.
 - Esc or ⌘B: Back. ⇧⌘H: Home. ⇧⌘O: Overview. ⌘L: Power. ⌥⌘↑ / ⌥⌘↓: volume. ⌘S: screenshot to
-  the Desktop. ⌘← / ⌘→: rotate. ⇧⌘F: fold or unfold a foldable.
+  the Desktop. ⇧⌘R: start or stop recording (see [Recording](#recording)). ⌘← / ⌘→: rotate. ⇧⌘F: fold or
+  unfold a foldable.
 - A foldable has a rail at the device's right, always shown, with its postures: open, closed and half
   open; the one it is in is marked. Other devices have none.
 - The power and volume buttons drawn on the frame are clickable; holding one holds the key.
@@ -391,6 +392,36 @@ can hit the deadlock), and turning it off restarts it with `-audio none`. The ch
 (`microphone.<avd>` in the app's defaults). A restart saves and loads the quick-boot snapshot, so it
 takes a few seconds.
 
+## Recording
+
+The title bar's record button (录屏), ⇧⌘R or the right-click menu records the device to an MP4 on the Desktop,
+`<avd>_<date>.mp4`. While it runs the button turns into a red stop button and, while the title bar is hidden, a
+red badge with the time (● 01:23) shows above the device; clicking it stops. Once the file is complete a toast
+says so, and clicking it shows the file in the Finder. Closing the window or quitting finishes the file first.
+
+The recording uses the frames the window is already streaming, with no second stream: asking the emulator for
+frames of another size as well would make it scale twice, and that scaling is where Pixel 10 Pro Fold crashes
+with the host GPU. Each frame is copied out of the shared file as it arrives (its pixels last only for that
+call), swizzled to BGRA, and encoded again by `ScreenRecorder`, the same one physical devices use: H.264 in
+hardware with AVAssetWriter, at about 4 bits per pixel per second, with the times the emulator stamped the
+frames with. Frames come only when the screen changes, so the video has a variable frame rate, up to the
+guest's 60 fps; the last frame is written again at the end, so the picture lasts as long as the file. So the
+video is as large as the device is shown, in screen pixels: at 像素一比一 (⌘1) it has the device's own
+resolution, in a smaller window fewer. The other ways were worse: `adb shell screenrecord` encodes in the guest
+(slow on an emulator, three minutes at most, no sound), and the emulator's own recorder (the console's
+`screenrecord`, not in its gRPC API) writes WebM, which QuickTime does not play.
+
+- The video keeps the shape of its first frame. Turned on its side, or a foldable folded or unfolded, the
+  device's frames are fitted into it upright with black bars, since one MP4 track cannot change size.
+- While a foldable folds or unfolds, the recording holds its last frame, as the window does during the fold
+  animation: the display turning on sends a garbled frame or two. It goes on from the frame the window then
+  shows.
+- The sound is the same `streamAudio` packets the app plays, in AAC. The emulator sends them only while the
+  device is playing something (and a trickle while it boots), so the recorder lays the packets end to end
+  from the first frame and fills the stretches without any with silence; the track lasts as long as the video.
+  A device another program started (attached), or one with the microphone on (the emulator's own audio),
+  records without sound, since this app does not get it.
+
 ## Physical devices
 
 The manager's sidebar starts with **物理设备**: every device adb sees that is not an emulator, from
@@ -452,7 +483,7 @@ not saved.
 **Recording** (⇧⌘R, likewise) needs no window: it opens the stream if none runs. The decoded frames are
 encoded again to H.264 with AVAssetWriter, at the size of the first frame; after a turn the frames are
 fitted into that size with black bars, since one MP4 track cannot change size. The sound is added when the
-device sends it. The file goes to the Desktop as `<name>_<date>.mp4` and is finished properly when the
+device sends it, with silence where it sends none (see [Recording](#recording), which emulators share). The file goes to the Desktop as `<name>_<date>.mp4` and is finished properly when the
 device goes away or the app quits. While recording, the sidebar row and the detail pane show the time, and
 the window shows it above the device.
 
@@ -462,7 +493,6 @@ with them), for trying all this without a phone.
 ## Not done yet
 
 - No scroll wheel or multi-touch on emulators (physical devices have both).
-- Recording is for physical devices only; an emulator has the screenshot only.
 - A foldable shows only the open or the closed display, not both at once (Pixel Fold's rear display
   mode), and the half-open posture is drawn as open.
 
