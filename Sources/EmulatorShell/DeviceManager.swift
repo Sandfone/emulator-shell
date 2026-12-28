@@ -226,6 +226,12 @@ final class DeviceManager {
     var selectedPhysical: PhysicalDevice? { phones.devices.first { $0.id == selection } }
     var runningSessions: [DeviceSession] { Array(sessions.values) }
 
+    /// The windows of the devices shown in this app, emulators and phones, minimized ones included.
+    var deviceWindows: [NSWindow] {
+        (sessions.values.compactMap(\.window) + phones.sessions.values.compactMap(\.window))
+            .filter { $0.isVisible || $0.isMiniaturized }
+    }
+
     func session(for window: NSWindow?) -> DeviceSession? {
         guard let window else { return nil }
         return sessions.values.first { $0.window === window } ?? phones.sessions.values.first { $0.window === window }

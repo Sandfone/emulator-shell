@@ -23,13 +23,20 @@ macOS 上的做法（`SdkOnboardingViews.swift`、`SdkInstaller.swift`、`SdkEnv
 
 Windows 上只认 `%ANDROID_HOME%`、`%ANDROID_SDK_ROOT%` 和 `%LOCALAPPDATA%\Android\Sdk`，没有 SDK 时没有引导，也不能在应用内下载或切换 SDK。
 
+### 点应用图标先回到设备窗口
+
+- **macOS**：点 Dock 图标只把设备窗口拉到前面（全部最小化时还原），管理器留在原处、不跟着出来；没有设备窗口时才打开管理器。
+  管理器从“窗口 › 设备管理器”（⇧⌘2）或 Dock 图标右键菜单的“设备管理器”打开（`AppDelegate.applicationShouldHandleReopen`）。
+- **Windows**：点通知区域图标总是打开管理器，有设备窗口开着也一样（`App.xaml.cs` 里 `tray.Clicked += ShowManager`）。
+  要对齐的话，可以改成有设备窗口时把它们拉到前面，管理器只从图标菜单和跳转列表的“模拟器管理器”打开。
+
 ## Windows 已有，macOS 还没有
 
 ### 常驻图标和快速启动列表
 
 - **Windows**：通知区域有应用图标，点击打开管理器；它的菜单列出全部 AVD 及其状态，选一个就显示、启动或连上它，也可以退出。
   任务栏按钮的跳转列表同样列出“模拟器管理器”和全部 AVD（`Core/TrayIcon.cs`、`Core/JumpList.cs`）。
-- **macOS**：没有菜单栏图标，Dock 图标的右键菜单里也没有 AVD 列表。
+- **macOS**：没有菜单栏图标；Dock 图标的右键菜单里只有“设备管理器”，没有 AVD 列表。
 
 ### 遥控器“确定”键长按
 

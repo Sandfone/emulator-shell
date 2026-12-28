@@ -59,9 +59,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return .terminateLater
     }
 
+    /// Clicking the Dock icon brings forward the device windows, and only them; the manager opens from it only
+    /// when there are none. Otherwise it opens from the Window menu (⇧⌘2) or the Dock icon's menu.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showManager() }
-        return true
+        guard !manager.deviceWindows.isEmpty else {
+            showManager()
+            return false
+        }
+        if NSApp.isActive, becameActive >= becomingActive {
+            showDevices(fromBackground: uptime - becameActive < 1)
+        } else {
+            // The Dock's request can come before the activation is done, which then brings every window
+            // forward; the windows are put in order once it is.
+            reopenedWhileBecomingActive = uptime
+        }
+        return false
+    }
+
+    func applicationWillBecomeActive(_ notification: Notification) {
+        becomingActive = uptime
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        becameActive = uptime
+        if becameActive - reopenedWhileBecomingActive < 1 {
+            reopenedWhileBecomingActive = 0
+            showDevices(fromBackground: true)
+        }
+    }
+
+    private var becomingActive: TimeInterval = 0
+    private var becameActive: TimeInterval = 0
+    private var reopenedWhileBecomingActive: TimeInterval = 0
+    private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// Brings the device windows forward, front to back as they were. Activated from the Dock, the app brought
+    /// all its windows forward, the manager's too, which goes back behind the other apps' windows.
+    private func showDevices(fromBackground: Bool) {
+        let windows = manager.deviceWindows
+        if fromBackground, let managerWindow, managerWindow.isVisible { managerWindow.orderBack(nil) }
+        let shown = windows.filter { !$0.isMiniaturized }
+        guard !shown.isEmpty else {
+            windows.forEach { $0.deminiaturize(nil) }
+            return
+        }
+        let ordered = NSApp.orderedWindows.filter(shown.contains) + shown.filter { !NSApp.orderedWindows.contains($0) }
+        for window in ordered.reversed() { window.orderFront(nil) }
+        ordered.first?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = menu.addItem(withTitle: "设备管理器", action: #selector(showManager), keyEquivalent: "")
+        item.target = self
+        return menu
     }
 
     func applicationWillTerminate(_ notification: Notification) {

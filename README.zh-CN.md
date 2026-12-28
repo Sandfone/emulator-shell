@@ -26,7 +26,9 @@ swift build
 
 不带参数时打开设备管理器：左侧先是通过 USB 或 Wi-Fi 连接的手机和平板，然后是按类别分组的 AVD，右侧是所选设备的详情（见“物理设备”一节）。在这里可以启动、停止、新建、编辑、复制、清除数据和删除 AVD，以及下载或移除系统镜像。`EmulatorShell <avd> [emulator arguments]` 直接打开该设备，不经过管理器，窗口关闭时退出。
 
-`scripts/make-app.sh` 构建 release 版本并安装为 `~/Applications/Emulator Shell.app`（也可以用参数指定其他文件夹），这样就能从启动台、聚焦搜索或程序坞打开管理器。修改代码后需重新运行。Bundle identifier 是 `EmulatorShell`，与直接运行可执行文件时的 defaults 域相同，因此无论以哪种方式启动，窗口大小和设置都是同一份。
+`scripts/make-app.sh` 构建 release 版本并安装为 `~/Applications/Emulator Shell.app`（也可以用参数指定其他文件夹），这样就能从启动台、聚焦搜索或程序坞打开管理器。修改代码后需重新运行。
+
+管理器和设备窗口各自打开、关闭，关掉其中一个不影响其他窗口。点击程序坞图标只把设备窗口调到前面（全部最小化时将其还原），管理器留在原处，仍在其他 App 的窗口后面；没有任何设备窗口时才打开管理器。管理器可以从“窗口 › 设备管理器”（⇧⌘2）和程序坞图标的右键菜单打开。从程序坞激活时，App 会把自己的所有窗口（包括管理器）都调到前面，而程序坞的重新打开请求可能在激活之前或之后到达，因此要等 App 变为活跃后再把管理器放回后面（`AppDelegate.showDevices`）。SDK 转发器或 `emulator-shell <avd>` 打开的设备运行在单独的 App 实例中，在程序坞里有自己的图标，与管理器的图标并列：点它只把该设备调到前面；管理器实例自己没有设备，点它的图标会打开管理器。Bundle identifier 是 `EmulatorShell`，与直接运行可执行文件时的 defaults 域相同，因此无论以哪种方式启动，窗口大小和设置都是同一份。
 
 `scripts/make-dmg.sh` 构建供其他 Mac 使用的安装包 `dist/EmulatorShell-<version>-<arch>.dmg`（约 12 MB，版本号与 Windows 一样为 1.0.<提交数>）；`scripts/make-dmg.sh --universal` 构建同时支持 Apple 芯片和 Intel 的安装包，`<arch>` 为 `universal`（约 24 MB）。两种处理器在同一次 `swift build` 中构建：若分开构建，Swift Build 会把 protoc 插件的工具也编译成另一种处理器的版本，没有 Rosetta 的 Apple 芯片 Mac 无法运行它们。磁盘映像文件、其卷和窗口都带有 App 的图标。窗口画成一块横屏的 Android 屏幕（`scripts/make-dmg-art.swift`）：带版本号的状态栏、从 App 滑向“应用程序”的手势，以及一张“检查开发环境”卡片（`scripts/dmg/检查开发环境.command`）。该卡片在终端中打开，按 `Sdk.swift` 查找的方式检查 App 所需的一切：SDK、emulator、adb、cmdline-tools、Java、AVD（标出面向其他处理器的 AVD）、已连接的手机以及是否安装了 SDK 转发器，并给出每项的修复方法，最后询问是否打开 App。窗口布局由访达完成，所以第一次运行时会请求允许终端控制访达。App 只做了 ad hoc 签名、未经公证，因此在别的 Mac 上第一次需要右键 › 打开。
 

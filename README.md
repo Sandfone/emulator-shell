@@ -35,7 +35,17 @@ directly, without the manager, and quits when its window closes.
 
 `scripts/make-app.sh` builds a release binary and installs it as `~/Applications/Emulator Shell.app`
 (another folder as its argument), so the manager can be started from Launchpad, Spotlight or the Dock.
-Run it again after changing the code. The bundle identifier is `EmulatorShell`, the defaults domain of
+Run it again after changing the code.
+
+The manager and the device windows open and close on their own: closing one leaves the others. Clicking
+the Dock icon brings forward the device windows (restoring them if they are all minimized) and leaves the
+manager where it was, behind the other apps' windows; only with no device window does it open the manager.
+The manager opens from Window › 设备管理器 (⇧⌘2) and from the Dock icon's menu. Activated from the Dock,
+the app brings every window of its forward, the manager's too, and the Dock's reopen request can arrive
+before or after that, so the manager is sent back once the app is active (`AppDelegate.showDevices`).
+A device the SDK forwarder or `emulator-shell <avd>` opens runs in a copy of the app of its own, with a Dock
+icon of its own beside the manager's: clicking it brings that device forward, and the manager copy's icon,
+with no device of its own, opens the manager. The bundle identifier is `EmulatorShell`, the defaults domain of
 the bare executable, so window sizes and settings are the same whichever way the app is started.
 
 `scripts/make-dmg.sh` builds the installer for other Macs, `dist/EmulatorShell-<version>-<arch>.dmg`
