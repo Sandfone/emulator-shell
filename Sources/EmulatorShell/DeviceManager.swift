@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import UniformTypeIdentifiers
 
 /// What the new/edit sheet edits. Sizes are strings so half-typed values survive.
 struct AvdForm {
@@ -40,11 +41,13 @@ final class DeviceManager {
         case form(AvdForm)
         case images
         case pairing
+        case sdk
         var id: String {
             switch self {
             case .form: "form"
             case .images: "images"
             case .pairing: "pairing"
+            case .sdk: "sdk"
             }
         }
     }
@@ -81,6 +84,16 @@ final class DeviceManager {
     var loadingAvailableImages = false
     var availableImagesUpdated: Date?
 
+    /// Whether `Sdk.root` holds an SDK; without one the detail pane shows the onboarding pages.
+    private(set) var sdkInstalled = Sdk.isInstalled
+    /// Looked at only while there is no SDK: downloading one needs Java first.
+    private(set) var java: JavaStatus = .missing
+    /// Why the folder the user just picked was refused, on the onboarding page.
+    var sdkFolderError: String?
+    var javaFolderError: String?
+    let installer = SdkInstaller()
+    @ObservationIgnored private var sdkRoot = Sdk.root
+
     private(set) var sessionStates: [String: DeviceSession.State] = [:]
     private var external: [String: RunningEmulator] = [:]
     /// The app each external emulator was started from, by emulator pid; `nil` once looked for and none found.
@@ -101,11 +114,99 @@ final class DeviceManager {
             availableImagesUpdated = (try? Self.listCache.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         }
         phones.onError = { [weak self] message in self?.errorMessage = message }
+        installer.onInstalled = { [weak self] in self?.sdkChanged() }
+        if !sdkInstalled { java = Java.status }
         reload()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshRunning() }
         }
         Task { await loadDeviceTypes() }
+    }
+
+    // MARK: - SDK
+
+    /// The onboarding pages replace the detail pane while there is no SDK, and stay through a download
+    /// (the first part to arrive already makes the folder an SDK) and its failure.
+    var showsOnboarding: Bool { !sdkInstalled || installer.phase == .installing || installer.phase == .failed }
+
+    /// Looks for the SDK and Java again: when the app comes to the front, the user may have installed or moved
+    /// either meanwhile.
+    func refreshEnvironment() {
+        guard !installer.isInstalling else { return }
+        Sdk.refresh()
+        if Sdk.root != sdkRoot || Sdk.isInstalled != sdkInstalled {
+            sdkChanged()
+        } else {
+            if !sdkInstalled { java = Java.status }
+            installer.refreshStatuses()
+            reload()
+        }
+    }
+
+    /// Everything read from the SDK is read again from the one now in use.
+    func sdkChanged() {
+        Sdk.refresh()
+        sdkRoot = Sdk.root
+        sdkInstalled = Sdk.isInstalled
+        java = sdkInstalled ? java : Java.status
+        sdkFolderError = nil
+        installer.refreshStatuses()
+        deviceTypes = []
+        reload()
+        phones.sdkChanged()
+        Task { await loadDeviceTypes() }
+    }
+
+    /// Uses `folder` from now on, also when launched with `ANDROID_HOME` set.
+    func useSdk(_ folder: URL) {
+        UserDefaults.standard.set(folder.standardizedFileURL.path, forKey: Sdk.chosenKey)
+        SdkFolder.remember(folder)
+        sdkChanged()
+    }
+
+    /// The onboarding page's 选择 SDK 文件夹…: a folder that holds no SDK is refused there. Picking its parent
+    /// (`~/Library/Android`) is taken to mean the `sdk` inside.
+    func chooseSdkFolder() {
+        guard let picked = Self.pickFolder(message: "选择 Android SDK 所在的文件夹（含有 emulator、platform-tools 的那个）",
+                                           startingAt: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library"))
+        else { return }
+        if let folder = [picked, picked.appendingPathComponent("sdk")].first(where: Sdk.isSdk) {
+            useSdk(folder)
+        } else {
+            sdkFolderError = "「\(picked.lastPathComponent)」不是 Android SDK 文件夹：里面没有 emulator、platform-tools 或 cmdline-tools。"
+        }
+    }
+
+    /// The onboarding page's 选择 Java 位置…: a JDK's home folder or its `.jdk` bundle, version 17 or later.
+    func chooseJava() {
+        guard let picked = Self.pickFolder(message: "选择 Java 17 或更高版本的文件夹（JDK 的 Home 文件夹或 .jdk）",
+                                           startingAt: URL(fileURLWithPath: "/Library/Java/JavaVirtualMachines"))
+        else { return }
+        guard let home = Java.normalizedHome(picked), let version = Java.version(ofHome: home) else {
+            javaFolderError = "「\(picked.lastPathComponent)」里没有 Java（找不到 bin/java）。"
+            return
+        }
+        guard version.major >= Java.minimumVersion else {
+            javaFolderError = "「\(picked.lastPathComponent)」是 Java \(version.text)，需要 \(Java.minimumVersion) 或更高版本。"
+            return
+        }
+        javaFolderError = nil
+        UserDefaults.standard.set(home.path, forKey: Java.chosenKey)
+        Java.refresh()
+        java = Java.status
+    }
+
+    static func pickFolder(message: String, startingAt folder: URL) -> URL? {
+        let panel = NSOpenPanel()
+        panel.message = message
+        panel.prompt = "选择"
+        panel.canChooseDirectories = true
+        // A .jdk is a bundle, which only a panel that also picks files lets one choose.
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.folder, .bundle, .package]
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = folder
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     // MARK: - Reading
@@ -201,6 +302,9 @@ final class DeviceManager {
     }
 
     private func loadDeviceTypes() async {
+        // Without avdmanager or Java there is nothing to read; the onboarding page or the form says why.
+        guard sdkInstalled, FileManager.default.isExecutableFile(atPath: Sdk.tool("avdmanager").path),
+              case .found = Java.status else { return }
         do {
             deviceTypes = try await DeviceType.load()
         } catch {

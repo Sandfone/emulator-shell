@@ -9,7 +9,19 @@
 
 ## macOS 已有，Windows 还没有
 
-目前没有。
+### 没有 SDK 时的引导、应用内下载 SDK、切换 SDK
+
+macOS 上的做法（`SdkOnboardingViews.swift`、`SdkInstaller.swift`、`SdkEnvironment.swift`）：
+
+- 没有 SDK 时，管理器详情区显示引导页，工具栏的“Wi-Fi 配对”“系统镜像”“+”不可用。
+- 先检测 Java（17 及以上）：没有或版本太低时提示安装（可复制的 brew 命令、Adoptium 链接、选择 Java 位置），
+  在此之前不能下载 SDK，但可以选择磁盘上已有的 SDK 文件夹。
+- 有 Java 时，“下载并安装”直接从 Google 的 `repository2-3.xml` 下载命令行工具、模拟器、平台工具到 `~/Library/Android/sdk`：
+  显示进度和速度，SHA-1 校验，写 `package.xml`，可取消，失败可重试（只下载没装好的）。装完自动切到设备列表。
+- “Android SDK…”（⌘,）面板列出找到的所有 SDK（正在使用的、默认位置、`ANDROID_HOME`、Homebrew、手动添加的），
+  显示各组件版本或缺少的部分，可以切换；选择存在 `sdkPath`，Java 选择存在 `javaHome`。
+
+Windows 上只认 `%ANDROID_HOME%`、`%ANDROID_SDK_ROOT%` 和 `%LOCALAPPDATA%\Android\Sdk`，没有 SDK 时没有引导，也不能在应用内下载或切换 SDK。
 
 ## Windows 已有，macOS 还没有
 

@@ -36,7 +36,20 @@ swift build
 
 SwiftPM 通过 clang 并以 `--sysroot` 链接，而 clang 不会从中读取 SDK 版本，于是二进制会把部署目标（15.0）记作其 SDK，AppKit 就会把 App 画成 macOS 15 的样子（旧的窗口按钮、控件和工具栏）。因此 `Package.swift` 还会把当前所选 Xcode 的 SDK 以 `-isysroot` 传给链接器；`otool -l .build/debug/EmulatorShell | grep -A4 LC_BUILD_VERSION` 可以查看二进制记录的 SDK。
 
-需要位于 `$ANDROID_HOME`（或 `~/Library/Android/sdk`）且带命令行工具的 Android SDK；`avdmanager` 和 `sdkmanager` 需要 Java（`$JAVA_HOME`、Android Studio 自带的运行时或 Homebrew 的 OpenJDK）；代码生成需要 `PATH` 上的 `protoc`（`brew install protobuf`，或设置 `$PROTOC_PATH`）。
+代码生成需要 `PATH` 上的 `protoc`（`brew install protobuf`，或设置 `$PROTOC_PATH`）；运行时需要 Android SDK 和 Java，见下文。
+
+## Android SDK 与 Java
+
+使用的 SDK（`Sdk.root`）是以下位置中第一个含有 `emulator/`、`platform-tools/` 或 `cmdline-tools/` 的：在 App 中选择的文件夹（`defaults read EmulatorShell sdkPath`）、`$ANDROID_HOME`、`$ANDROID_SDK_ROOT`，最后是 `~/Library/Android/sdk`。Java（17 或更高，`avdmanager` 需要）取以下第一个：在 App 中选择的文件夹（`javaHome`）、`$JAVA_HOME`、Android Studio 自带的运行时、Homebrew 的 `openjdk`、`openjdk@21` 或 `openjdk@17`，最后是 `/usr/libexec/java_home -v 17+`；版本号读自 JDK 的 `release` 文件。App 每次变为活跃时都会重新查找两者。
+
+没有 SDK 时，管理器的详情区显示引导页（`SdkOnboardingView`）而不是设备列表，工具栏的“Wi-Fi 配对”“系统镜像”和“+”不可用：
+
+- **没有 Java**（或低于 17）：页面说明这一点，给出可复制的 `brew install openjdk@17`、Adoptium 链接和“选择 Java 位置…”。找到 Java 之前不能下载 SDK；“选择 SDK 文件夹…”仍可用，用于磁盘上已有的 SDK。
+- **找到了 Java**：“下载并安装”列出要装进 `~/Library/Android/sdk` 的三个包及其下载大小：命令行工具（`cmdline-tools;latest`）、模拟器（`emulator`）和平台工具（`platform-tools`），共约 590 MB。页面上有 Android SDK 许可协议的链接，安装即表示接受。
+- **安装中**（`SdkInstaller`）：下载的是 Google `repository2-3.xml` 中适用于本机处理器的稳定版压缩包。每个包下载时显示进度和速度，用 SHA-1 校验、解压，写入 sdkmanager 需要的 `package.xml`，再移到位（`cmdline-tools` 放进 `cmdline-tools/latest`），中间文件在 SDK 文件夹内的 `.emulator-shell-install/`。可以取消；失败时显示原因（没有网络、超时、磁盘已满、校验不符）并可重试，重试时只下载还没装好的包。最后一个包就位后，管理器自动切换到设备列表；之后仍在镜像面板中下载系统镜像。
+- **选的文件夹不是 SDK**：“选择 SDK 文件夹…”也接受包含 `sdk` 的上级文件夹；其他文件夹会被拒绝，并说明缺了什么。
+
+**Emulator Shell › Android SDK…**（⌘,），或镜像面板里的 SDK 路径，会打开一个面板，列出找到的每一份 SDK：正在使用的、`~/Library/Android/sdk`、`$ANDROID_HOME` / `$ANDROID_SDK_ROOT`、Homebrew 的 `android-commandlinetools`，以及用“添加文件夹…”加入的文件夹（`sdkFolders`）。每行显示模拟器、平台工具和命令行工具的版本以及系统镜像数量，或缺少的部分。“使用这份 SDK”保存选择，用该 SDK 的 adb 重新开始跟踪设备，并重新读取设备类型；正在运行的设备继续使用启动时的 SDK。AVD 位于 `~/.android/avd`，所有 SDK 共用。
 
 ## 在 Android Studio、Flutter 和命令行中使用
 

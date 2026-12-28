@@ -10,13 +10,71 @@ enum Sdk {
         }
     }
 
+    /// The folder the user picked (`Android SDK…`, or a folder chosen on the onboarding page).
+    static let chosenKey = "sdkPath"
+    /// Folders the user added in the Android SDK sheet, offered there again.
+    static let addedKey = "sdkFolders"
+
+    /// Where Android Studio and this app's installer put the SDK.
+    static var defaultRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Android/sdk")
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cachedRoot: URL?
+
+    /// The SDK in use: the folder the user picked, else `ANDROID_HOME` / `ANDROID_SDK_ROOT`, else the default
+    /// folder, each only if it holds an SDK. With none, the default folder, where the installer puts one.
+    /// Read once and kept until `refresh()`, as it is asked for often.
     static var root: URL {
-        let env = ProcessInfo.processInfo.environment
-        // Some launchers (the `android` CLI) pass the path with an unexpanded `~`.
-        if let path = env["ANDROID_HOME"] ?? env["ANDROID_SDK_ROOT"], !path.isEmpty {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        lock.lock()
+        defer { lock.unlock() }
+        if let cachedRoot { return cachedRoot }
+        let root = resolveRoot()
+        cachedRoot = root
+        return root
+    }
+
+    /// Looks for the SDK (and Java) again, e.g. when the app comes to the front or the user picks a folder.
+    static func refresh() {
+        lock.lock()
+        cachedRoot = nil
+        lock.unlock()
+        Java.refresh()
+    }
+
+    static var isInstalled: Bool { isSdk(root) }
+
+    private static func resolveRoot() -> URL {
+        if let path = UserDefaults.standard.string(forKey: chosenKey), isSdk(URL(fileURLWithPath: path)) {
+            return URL(fileURLWithPath: path)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Android/sdk")
+        if let url = environmentRoots.map(\.url).first(where: isSdk) { return url }
+        return defaultRoot
+    }
+
+    /// `ANDROID_HOME` and `ANDROID_SDK_ROOT`, as launchers such as Android Studio and Flutter pass them. Some
+    /// (the `android` CLI) pass the path with an unexpanded `~`.
+    static var environmentRoots: [(name: String, url: URL)] {
+        let env = ProcessInfo.processInfo.environment
+        return ["ANDROID_HOME", "ANDROID_SDK_ROOT"].compactMap { name in
+            guard let path = env[name], !path.isEmpty else { return nil }
+            return (name, URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+        }
+    }
+
+    /// A folder counts as an SDK when it has any of the parts this app uses.
+    static func isSdk(_ url: URL) -> Bool {
+        ["emulator", "platform-tools", "cmdline-tools"].contains {
+            var directory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path, isDirectory: &directory) && directory.boolValue
+        }
+    }
+
+    /// `~/…` for a folder in the home folder.
+    static func displayPath(_ url: URL) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return url.path.hasPrefix(home + "/") ? "~" + url.path.dropFirst(home.count) : url.path
     }
 
     static var avdHome: URL {
@@ -43,35 +101,13 @@ enum Sdk {
         root.appendingPathComponent("cmdline-tools/latest/bin/\(name)")
     }
 
-    /// avdmanager and sdkmanager need Java. An app started from Finder has no JAVA_HOME, so look where
-    /// Android Studio and Homebrew put one, then ask macOS.
-    static let toolEnvironment: [String: String] = {
+    /// The environment SDK tools run with: this SDK, and the Java `Java` found, as avdmanager needs one and an
+    /// app started from Finder has no JAVA_HOME.
+    static var toolEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["ANDROID_HOME"] = root.path
-        if env["JAVA_HOME"] == nil {
-            let candidates = [
-                "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
-                "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
-                "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
-            ]
-            if let home = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) ?? systemJavaHome() {
-                env["JAVA_HOME"] = home
-            }
-        }
+        if case let .found(home, _) = Java.status { env["JAVA_HOME"] = home }
         return env
-    }()
-
-    private static func systemJavaHome() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/libexec/java_home")
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return nil }
-        process.waitUntilExit()
-        let path = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return process.terminationStatus == 0 && !path.isEmpty ? path : nil
     }
 
     /// Runs an SDK tool and returns its output. `onLine` sees each line as it arrives, including lines ended by

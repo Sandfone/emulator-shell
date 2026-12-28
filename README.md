@@ -71,9 +71,42 @@ binary would record the deployment target (15.0) as its SDK and AppKit would dra
 SDK as `-isysroot` to the link; `otool -l .build/debug/EmulatorShell | grep -A4 LC_BUILD_VERSION`
 shows the SDK the binary records.
 
-Requires the Android SDK at `$ANDROID_HOME` (or `~/Library/Android/sdk`) with the command-line
-tools, Java for `avdmanager` and `sdkmanager` (`$JAVA_HOME`, Android Studio's bundled runtime or
-Homebrew's OpenJDK), and `protoc` on the `PATH` (`brew install protobuf`; or `$PROTOC_PATH`) for code generation.
+Requires `protoc` on the `PATH` (`brew install protobuf`; or `$PROTOC_PATH`) for code generation, and at run
+time an Android SDK and Java as described below.
+
+## Android SDK and Java
+
+The SDK in use (`Sdk.root`) is the first of these that holds `emulator/`, `platform-tools/` or `cmdline-tools/`:
+the folder picked in the app (`defaults read EmulatorShell sdkPath`), `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`, then
+`~/Library/Android/sdk`. Java (17 or later, needed by `avdmanager`) is the first of: the folder picked in the app
+(`javaHome`), `$JAVA_HOME`, Android Studio's bundled runtime, Homebrew's `openjdk`, `openjdk@21` or `openjdk@17`,
+then `/usr/libexec/java_home -v 17+`; the version comes from the JDK's `release` file. Both are looked up again
+whenever the app becomes active.
+
+Without an SDK the manager's detail pane shows a setup page (`SdkOnboardingView`) instead of the device list, and
+the toolbar's Wi-Fi 配对, 系统镜像 and + are disabled:
+
+- **No Java** (or one older than 17): the page says so, with `brew install openjdk@17` to copy, a link to
+  Adoptium and 选择 Java 位置…. Downloading the SDK stays disabled until Java is found; 选择 SDK 文件夹… still
+  works, for an SDK already on disk.
+- **Java found**: 下载并安装 lists the three packages it installs into `~/Library/Android/sdk`, with their
+  download sizes: 命令行工具 (`cmdline-tools;latest`), 模拟器 (`emulator`) and 平台工具 (`platform-tools`), about
+  590 MB in all. The page links to the Android SDK license, which installing accepts.
+- **Installing** (`SdkInstaller`): the archives are the stable-channel ones for this Mac's processor in Google's
+  `repository2-3.xml`. Each is downloaded with progress and speed, checked against its SHA-1, unzipped, given the
+  `package.xml` sdkmanager expects, and moved into place (`cmdline-tools` into `cmdline-tools/latest`), working in
+  `.emulator-shell-install/` inside the SDK folder. It can be cancelled; a failure shows what went wrong (no
+  network, timeout, disk full, checksum) with 重试, which downloads only the packages not yet installed. When the last one is in place the manager switches to the device
+  list on its own; system images are then downloaded from the images sheet as before.
+- **A folder that is not an SDK**: 选择 SDK 文件夹… also accepts the folder that contains `sdk`; anything else is
+  refused with what is missing.
+
+**Emulator Shell › Android SDK…** (⌘,), or the SDK path in the images sheet, opens a sheet listing every SDK found:
+the one in use, `~/Library/Android/sdk`, `$ANDROID_HOME` / `$ANDROID_SDK_ROOT`, Homebrew's
+`android-commandlinetools`, and folders added with 添加文件夹… (`sdkFolders`). Each row shows the emulator,
+platform-tools and command-line tools versions and the number of system images, or what is missing. 使用这份 SDK
+saves the choice, restarts adb tracking with that SDK's adb and reloads the device types; running devices keep
+the SDK they started with. AVDs live in `~/.android/avd` and are shared by every SDK.
 
 ## Using it from Android Studio, Flutter and the command line
 

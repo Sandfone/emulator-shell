@@ -15,8 +15,9 @@ struct ManagerView: View {
         }
         .navigationTitle("设备")
         // AVDs and images may have been changed by Android Studio or the command line meanwhile.
+        // and the SDK or Java installed or moved.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            manager.reload()
+            manager.refreshEnvironment()
         }
         .onChange(of: manager.phones.devices) { _, _ in manager.followPhysicalSelection() }
         .onChange(of: manager.phones.adbInstalled) { _, _ in manager.followPhysicalSelection() }
@@ -30,6 +31,7 @@ struct ManagerView: View {
                 .labelStyle(.titleAndIcon)
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .help("通过 Wi-Fi 配对 Android 11 及以上的设备  ⇧⌘N")
+                .disabled(manager.showsOnboarding)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -39,6 +41,7 @@ struct ManagerView: View {
                 }
                 .labelStyle(.titleAndIcon)
                 .help("下载或删除系统镜像")
+                .disabled(manager.showsOnboarding)
             }
         }
         .sheet(item: $manager.sheet) { sheet in
@@ -46,6 +49,7 @@ struct ManagerView: View {
             case let .form(form): AvdFormSheet(manager: manager, form: form)
             case .images: ImagesSheet(manager: manager)
             case .pairing: PairingSheet(manager: manager)
+            case .sdk: SdkSheet(manager: manager)
             }
         }
         .alert(
@@ -109,7 +113,7 @@ private struct Sidebar: View {
                         PhysicalRow(manager: manager, device: device, selected: manager.selection == device.id).tag(device.id)
                     }
                     if manager.showsPhysicalHelp {
-                        ConnectHelpRow().tag(DeviceManager.physicalHelpTag)
+                        ConnectHelpRow(needsSdk: manager.showsOnboarding).tag(DeviceManager.physicalHelpTag)
                     }
                 }
             }
@@ -151,6 +155,7 @@ private struct Sidebar: View {
                     .help("新建模拟器")
                     .accessibilityLabel("新建模拟器")
                     .keyboardShortcut("n")
+                    .disabled(manager.showsOnboarding)
                     Button {
                         if let avd = manager.selectedAvd { manager.confirmation = .delete(avd) }
                     } label: {
@@ -238,7 +243,9 @@ private struct DetailPane: View {
 
     @ViewBuilder
     private var content: some View {
-        if manager.selection?.hasPrefix("device:") == true {
+        if manager.showsOnboarding {
+            SdkOnboardingView(manager: manager)
+        } else if manager.selection?.hasPrefix("device:") == true {
             PhysicalDetailPane(manager: manager)
         } else if manager.avds.isEmpty {
             ContentUnavailableView {
@@ -847,8 +854,14 @@ private struct ImagesSheet: View {
                     ProgressView().controlSize(.small)
                     Text("正在获取可下载列表…").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("SDK 位置：\(Sdk.root.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")) · 本机：\(HostPlatform.chip)（\(HostPlatform.label)）")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 0) {
+                        Text("SDK 位置：")
+                        Button(Sdk.displayPath(Sdk.root)) { manager.sheet = .sdk }
+                            .buttonStyle(.link)
+                            .help("换一份 Android SDK")
+                        Text(" · 本机：\(HostPlatform.chip)（\(HostPlatform.label)）")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack {

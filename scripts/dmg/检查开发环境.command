@@ -24,8 +24,13 @@ else
 fi
 
 section "Android SDK"
-sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
-sdk=${~sdk}
+is_sdk() { [[ -d $1/emulator || -d $1/platform-tools || -d $1/cmdline-tools ]] }
+sdk=""
+for candidate in "$(defaults read EmulatorShell sdkPath 2>/dev/null)" "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+    candidate=${~candidate}
+    [[ -n $candidate ]] && is_sdk $candidate && sdk=$candidate && break
+done
+[[ -z $sdk ]] && sdk=$HOME/Library/Android/sdk
 if [[ -d $sdk ]]; then
     ok "SDK：${sdk/#$HOME/~}"
     if [[ -x $sdk/emulator/emulator.real ]]; then
@@ -36,36 +41,49 @@ if [[ -d $sdk ]]; then
         note "想让 Android Studio、Flutter 也用 Emulator Shell 打开模拟器？" \
              "打开 app，菜单 Emulator Shell › 让 Android Studio 等工具使用 Emulator Shell"
     else
-        bad "没有模拟器（emulator）" "Android Studio › Settings › Android SDK › SDK Tools，勾选 Android Emulator"
+        bad "没有模拟器（emulator）" "打开 app，在引导页点「下载并安装」，或在「Android SDK…」里换一份带模拟器的 SDK"
     fi
     if [[ -x $sdk/platform-tools/adb ]]; then
         ok "adb：$($sdk/platform-tools/adb version 2>/dev/null | head -1 | sed 's/^Android Debug Bridge version //')"
     else
-        bad "没有 platform-tools（adb），连接手机需要它" "app 的「物理设备」页可以一键安装，或在 SDK Tools 里勾选 Android SDK Platform-Tools"
+        bad "没有 platform-tools（adb），连接手机需要它" "app 的「物理设备」页可以一键安装"
     fi
     if [[ -x $sdk/cmdline-tools/latest/bin/avdmanager ]]; then
         ok "命令行工具（avdmanager、sdkmanager）"
     else
-        bad "没有 cmdline-tools，新建设备和下载系统镜像需要它" "SDK Tools 里勾选 Android SDK Command-line Tools (latest)"
+        bad "没有 cmdline-tools，新建设备和下载系统镜像需要它" "打开 app，在「Android SDK…」里换一份带命令行工具的 SDK"
     fi
 else
-    bad "找不到 Android SDK（${sdk/#$HOME/~}）" "安装 Android Studio（https://developer.android.com/studio），或设置 ANDROID_HOME"
+    bad "找不到 Android SDK（${sdk/#$HOME/~}）" "打开 app，在引导页点「下载并安装」，或选择已有的 SDK 文件夹"
 fi
 
 section "Java（新建设备、下载镜像时用）"
-java_home=${JAVA_HOME:-}
-if [[ -z $java_home ]]; then
-    for candidate in "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
-                     "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
-                     "/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home"; do
-        [[ -d $candidate ]] && java_home=$candidate && break
+# Same order as Java.detect in SdkEnvironment.swift; the version comes from the JDK's release file.
+java_major() {
+    local v=$(sed -n 's/^JAVA_VERSION="\(.*\)"/\1/p' $1/release 2>/dev/null)
+    [[ $v == 1.* ]] && v=${v#1.}
+    print ${v%%[^0-9]*}
+}
+java_home=""; old_java=""
+for candidate in "$(defaults read EmulatorShell javaHome 2>/dev/null)" "${JAVA_HOME:-}" \
+                 "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+                 "$HOME/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+                 /{opt/homebrew,usr/local}/opt/openjdk{,@21,@17}/libexec/openjdk.jdk/Contents/Home \
+                 "$(/usr/libexec/java_home -v 17+ 2>/dev/null)" "$(/usr/libexec/java_home 2>/dev/null)"; do
+    [[ -n $candidate ]] || continue
+    for home in $candidate $candidate/Contents/Home $candidate/Home; do
+        [[ -x $home/bin/java ]] || continue
+        major=$(java_major $home)
+        if [[ -n $major ]] && (( major >= 17 )); then java_home=$home; break 2; fi
+        [[ -z $old_java ]] && old_java="$home（Java ${major:-?}）"
     done
-fi
-[[ -z $java_home ]] && java_home=$(/usr/libexec/java_home 2>/dev/null)
-if [[ -n $java_home && -x $java_home/bin/java ]]; then
-    ok "$("$java_home/bin/java" -version 2>&1 | head -1)"
+done
+if [[ -n $java_home ]]; then
+    ok "Java $(sed -n 's/^JAVA_VERSION="\(.*\)"/\1/p' $java_home/release)：${java_home/#$HOME/~}"
+elif [[ -n $old_java ]]; then
+    bad "只找到太旧的 Java：${old_java/#$HOME/~}，需要 17 或更高" "brew install openjdk@17，或在 app 里选择 Java 位置"
 else
-    bad "找不到 Java" "装了 Android Studio 就自带；或者 brew install openjdk@17"
+    bad "找不到 Java（17 或更高）" "brew install openjdk@17，或从 https://adoptium.net 下载安装"
 fi
 
 section "虚拟设备（AVD）"

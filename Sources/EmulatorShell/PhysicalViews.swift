@@ -50,6 +50,9 @@ struct PhysicalRow: View {
 
 /// The sidebar's row under "物理设备" while adb is missing, leading to installing it.
 struct ConnectHelpRow: View {
+    /// Without an SDK the row leads to the onboarding page instead.
+    var needsSdk = false
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "iphone.gen3.badge.plus")
@@ -58,7 +61,7 @@ struct ConnectHelpRow: View {
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text("连接 Android 设备…").lineLimit(1)
-                Text("需要安装 Platform-Tools").font(.caption).foregroundStyle(.secondary)
+                Text(needsSdk ? "需要 Android SDK" : "需要安装 Platform-Tools").font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 3)

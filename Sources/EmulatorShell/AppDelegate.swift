@@ -98,6 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         managerWindow?.makeKeyAndOrderFront(nil)
     }
 
+    /// Android SDK…: the sheet for switching between SDKs, over the manager window.
+    @objc private func showSdkSheet() {
+        showManager()
+        manager.sheet = .sdk
+    }
+
     // MARK: - SDK forwarder
 
     private static let forwarderWantedKey = "forwarderWanted"
@@ -184,6 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let main = NSMenu()
 
         let appMenu = NSMenu()
+        let sdkItem = appMenu.addItem(withTitle: "Android SDK…", action: #selector(showSdkSheet), keyEquivalent: ",")
+        sdkItem.target = self
+        appMenu.addItem(.separator())
         let forwarderItem = appMenu.addItem(withTitle: "让 Android Studio 等工具使用 Emulator Shell", action: #selector(toggleForwarder), keyEquivalent: "")
         forwarderItem.target = self
         let commandItem = appMenu.addItem(withTitle: "安装命令行工具 emulator-shell", action: #selector(toggleCommand), keyEquivalent: "")
@@ -284,7 +293,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if menuItem.action == #selector(toggleForwarder) {
             let state = EmulatorForwarder.state
             if case .installed = state { menuItem.state = .on } else { menuItem.state = .off }
-            return state != .foreign
+            // Without the SDK's emulator there is nothing to forward from.
+            return state != .foreign && FileManager.default.fileExists(atPath: Sdk.root.appendingPathComponent("emulator/emulator").path)
         }
         if menuItem.action == #selector(toggleCommand) {
             menuItem.title = EmulatorForwarder.isCommandInstalled ? "移除命令行工具 emulator-shell" : "安装命令行工具 emulator-shell"

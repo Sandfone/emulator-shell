@@ -109,6 +109,13 @@ final class PhysicalDeviceStore {
         tracker = nil
     }
 
+    /// Another SDK, and with it another adb, is in use.
+    func sdkChanged() {
+        stopTracking()
+        startTracking()
+        if !adbInstalled { adbChanged([]) }
+    }
+
     private func adbChanged(_ list: [AdbDevice]) {
         adbDevices = list.filter { !$0.isEmulator || Self.listsEmulators }
         let online = Set(adbDevices.filter { $0.state == "device" }.map(\.serial))
