@@ -30,10 +30,16 @@ struct PhysicalDevice: Identifiable, Hashable {
     var info: DeviceInfo?
     /// For a paired Wi-Fi device: where it was last reached, and when.
     var address: String?
+    /// The mDNS name it is connected by with Wireless debugging, whose port changes each time.
+    var service: String?
     var lastSeen: Date?
     var pairedAt: Date?
+    /// The user disconnected it, so it stays offline until they connect it again.
+    var wasDisconnected = false
 
     var isOnline: Bool { state == .online && serial != nil }
+    /// The adb serials of its Wi-Fi connections.
+    var wirelessSerials: [String] { serials.filter(AdbDevice.isWireless) }
 }
 
 /// Physical devices: following adb's device list, reading each device's details, and the streams, mirror
@@ -69,6 +75,11 @@ final class PhysicalDeviceStore {
     var onError: ((String) -> Void)?
 
     @ObservationIgnored private var adbDevices: [AdbDevice] = []
+    /// adb's latest list, with the devices `adbDevices` leaves out.
+    @ObservationIgnored private var adbReport: [AdbDevice] = []
+    /// Connections being closed, by adb serial: no longer listed, though adb may still report them.
+    @ObservationIgnored private var closing: Set<String> = []
+    @ObservationIgnored private var isPairing = false
     @ObservationIgnored private var infos: [String: DeviceInfo] = [:]
     @ObservationIgnored private var fetching: Set<String> = []
     @ObservationIgnored private var tracker: AdbDeviceTracker?
@@ -83,6 +94,7 @@ final class PhysicalDeviceStore {
     @ObservationIgnored private var pasteboardCount = NSPasteboard.general.changeCount
 
     private static let pairedKey = "pairedDevices"
+    private static let keptAwayKey = "keptAwayDevices"
     /// `EMULATOR_SHELL_MIRROR_EMULATORS=1` lists emulators here too (scrcpy works with them), for trying the
     /// physical-device features without a phone.
     private static let listsEmulators = ProcessInfo.processInfo.environment["EMULATOR_SHELL_MIRROR_EMULATORS"] == "1"
@@ -117,7 +129,8 @@ final class PhysicalDeviceStore {
     }
 
     private func adbChanged(_ list: [AdbDevice]) {
-        adbDevices = list.filter { !$0.isEmulator || Self.listsEmulators }
+        adbReport = list
+        adbDevices = withoutKeptAway(list.filter { !$0.isEmulator || Self.listsEmulators })
         let online = Set(adbDevices.filter { $0.state == "device" }.map(\.serial))
         infos = infos.filter { online.contains($0.key) }
         for device in adbDevices where device.state == "device" && infos[device.serial] == nil {
@@ -196,11 +209,15 @@ final class PhysicalDeviceStore {
             var device = PhysicalDevice(id: "device:" + key, serial: primary.state == "device" ? primary.serial : nil,
                                         serials: members.map(\.serial), state: state, isWireless: primary.isWireless,
                                         name: name, info: info)
-            if let wireless = usable.first(where: \.isWireless), let serialNumber = info?.serialNumber {
+            let wireless = usable.filter(\.isWireless)
+            if !wireless.isEmpty, let serialNumber = info?.serialNumber {
                 // Remembered so the device stays listed while it is away, and can be reached again.
                 var entry = paired[serialNumber] ?? [:]
                 entry["name"] = name
-                if wireless.serial.contains(":") { entry["address"] = wireless.serial }
+                for connection in wireless {
+                    entry[AdbDevice.isService(connection.serial) ? "service" : "address"] = connection.serial
+                }
+                entry["disconnected"] = nil
                 entry["lastSeen"] = Date().timeIntervalSince1970
                 if entry["pairedAt"] == nil { entry["pairedAt"] = Date().timeIntervalSince1970 }
                 paired[serialNumber] = entry
@@ -208,6 +225,7 @@ final class PhysicalDeviceStore {
             }
             if let entry = info?.serialNumber.flatMap({ paired[$0] }) {
                 device.address = entry["address"] as? String
+                device.service = entry["service"] as? String
                 device.pairedAt = (entry["pairedAt"] as? Double).map(Date.init(timeIntervalSince1970:))
             }
             list.append(device)
@@ -217,8 +235,9 @@ final class PhysicalDeviceStore {
             list.append(PhysicalDevice(
                 id: "device:" + serialNumber, serial: nil, serials: [], state: .offline, isWireless: true,
                 name: entry["name"] as? String ?? serialNumber, info: nil, address: entry["address"] as? String,
-                lastSeen: (entry["lastSeen"] as? Double).map(Date.init(timeIntervalSince1970:)),
-                pairedAt: (entry["pairedAt"] as? Double).map(Date.init(timeIntervalSince1970:))))
+                service: entry["service"] as? String, lastSeen: (entry["lastSeen"] as? Double).map(Date.init(timeIntervalSince1970:)),
+                pairedAt: (entry["pairedAt"] as? Double).map(Date.init(timeIntervalSince1970:)),
+                wasDisconnected: entry["disconnected"] as? Bool ?? false))
         }
         if pairedChanged { pairedDevices = paired }
         let rank: (PhysicalDevice) -> Int = {
@@ -236,6 +255,52 @@ final class PhysicalDeviceStore {
     private var pairedDevices: [String: [String: Any]] {
         get { UserDefaults.standard.dictionary(forKey: Self.pairedKey) as? [String: [String: Any]] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: Self.pairedKey) }
+    }
+
+    /// mDNS names of the devices the user disconnected or forgot. adb connects to every device it is paired with
+    /// whenever that device announces itself (Wireless debugging turned on, a new port, adb's server started),
+    /// and cannot be told to leave one alone, so the app disconnects these again. `ip:port` connections are not
+    /// kept here: adb does not make those by itself, and the address may be another device's tomorrow.
+    private var keptAway: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.keptAwayKey) ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.keptAwayKey) }
+    }
+
+    /// `list` without the connections being closed and the kept-away devices, which are disconnected if adb
+    /// brought them back.
+    private func withoutKeptAway(_ list: [AdbDevice]) -> [AdbDevice] {
+        let away = keptAway
+        return list.filter { device in
+            let serial = device.serial
+            if closing.contains(serial) { return false }
+            guard away.contains(serial) else { return true }
+            // Whether this is the device being paired is known once that is done.
+            guard !isPairing else { return false }
+            // However often it comes back: adb may connect several times within seconds as a device announces
+            // itself, which looks no different from someone connecting it in Android Studio or a terminal.
+            Log.info("\(serial) came back by itself; disconnecting it")
+            closing.insert(serial)
+            Task {
+                do { try await close(serial) } catch { Log.error("cannot disconnect \(serial): \(error)") }
+            }
+            return false
+        }
+    }
+
+    /// Disconnects one connection, which is in `closing` until adb's list has caught up. One that cannot be
+    /// disconnected is listed again.
+    private func close(_ serial: String) async throws {
+        defer {
+            closing.remove(serial)
+            adbChanged(adbReport)
+        }
+        do {
+            try await Adb.disconnect(serial)
+        } catch {
+            allowBack([serial])
+            throw error
+        }
+        try? await Task.pause(for: .seconds(1))
     }
 
     // MARK: - Options
@@ -600,30 +665,82 @@ final class PhysicalDeviceStore {
 
     func reconnect(_ id: String) {
         run(id, "重新连接") { device in
-            if let address = device.address, device.serial == nil || device.isWireless {
-                try await Adb.connect(address)
-            } else if let serial = device.serial ?? device.serials.first {
+            if let serial = device.serial ?? device.serials.first {
                 _ = try await Adb.text(["reconnect"], serial: serial, timeout: .seconds(10))
+                return
             }
+            // By its mDNS name if it is on the network with Wireless debugging, else where it was last reached.
+            let prefix = "adb-\(id.dropFirst("device:".count))-"
+            let services = (try? await Adb.mdnsServices())?.filter(\.isConnect).map { "\($0.name).\($0.type)" } ?? []
+            guard let target = services.first(where: { $0 == device.service }) ?? services.first(where: { $0.hasPrefix(prefix) })
+                ?? device.address else {
+                throw ShellError("在局域网里没有找到这台设备。请确认它和 Mac 连着同一个 Wi-Fi，并且打开了“无线调试”。")
+            }
+            self.allowBack([target, device.service].compactMap { $0 })
+            try await Adb.connect(target)
         }
     }
 
+    /// Pairs with a device over Wi-Fi. adb then connects to it, also if it was disconnected or forgotten before.
+    func pair(address: String, code: String) async throws {
+        isPairing = true
+        defer {
+            isPairing = false
+            adbChanged(adbReport)
+        }
+        guard let service = try await Adb.pair(address: address, code: code) else { return }
+        allowBack([service])
+        Task {
+            // adb connects as the device announces itself, which one that has been on the network all along
+            // may not do again.
+            try? await Task.pause(for: .seconds(3))
+            if !adbReport.contains(where: { $0.serial == service }) { try? await Adb.connect(service) }
+        }
+    }
+
+    /// The devices with these mDNS names may be connected again.
+    func allowBack(_ services: [String]) {
+        keptAway.subtract(services)
+    }
+
+    /// Closes a device's Wi-Fi connections and keeps adb from bringing them back by itself; the device stays
+    /// listed, to be connected again.
     func disconnect(_ id: String) {
-        run(id, "断开连接") { device in
-            for serial in device.serials where serial.contains(":") { try await Adb.disconnect(serial) }
+        guard let device = device(id), !busy.contains(id) else { return }
+        if let serialNumber = serialNumber(of: device), var entry = pairedDevices[serialNumber] {
+            entry["disconnected"] = true
+            pairedDevices[serialNumber] = entry
         }
+        closeWireless(device)
     }
 
-    /// Forgets a paired Wi-Fi device: it is disconnected and no longer listed while away.
+    /// Forgets a Wi-Fi device: it is disconnected, no longer listed while away and no longer connected
+    /// automatically. The device still trusts this Mac; only its own Wireless debugging settings can end that.
     func forget(_ id: String) {
-        guard let device = device(id) else { return }
-        var paired = pairedDevices
-        if let serialNumber = device.info?.serialNumber ?? (device.serial == nil ? String(id.dropFirst("device:".count)) : nil) {
-            paired[serialNumber] = nil
+        guard let device = device(id), !busy.contains(id) else { return }
+        if let serialNumber = serialNumber(of: device) { pairedDevices[serialNumber] = nil }
+        // Its window would wait for it to come back.
+        if device.serials.allSatisfy(AdbDevice.isWireless) { sessions[id]?.close() }
+        closeWireless(device)
+    }
+
+    /// The key of a device's `pairedDevices` entry.
+    private func serialNumber(of device: PhysicalDevice) -> String? {
+        device.info?.serialNumber ?? (device.serial == nil ? String(device.id.dropFirst("device:".count)) : nil)
+    }
+
+    private func closeWireless(_ device: PhysicalDevice) {
+        let serials = device.wirelessSerials
+        keptAway.formUnion((serials + [device.service].compactMap { $0 }).filter(AdbDevice.isService))
+        closing.formUnion(serials)
+        run(device.id, "断开连接") { _ in
+            var failure: Error?
+            for serial in serials {
+                do { try await self.close(serial) } catch { failure = error }
+            }
+            if let failure { throw failure }
         }
-        pairedDevices = paired
-        if device.serials.contains(where: { $0.contains(":") }) { disconnect(id) }
-        rebuild()
+        adbChanged(adbReport)
     }
 
     func reboot(_ id: String) {

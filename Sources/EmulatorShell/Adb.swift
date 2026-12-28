@@ -159,12 +159,15 @@ enum Adb {
         }
     }
 
-    /// Pairs with a device showing a pairing code or scanning this app's QR code (Android 11+).
-    static func pair(address: String, code: String) async throws {
+    /// Pairs with a device showing a pairing code or scanning this app's QR code (Android 11+); returns the
+    /// serial it will be connected by (its mDNS name), which adb reports as `[guid=adb-…]`.
+    static func pair(address: String, code: String) async throws -> String? {
         let output = try await text(["pair", address, code], timeout: .seconds(20))
         guard output.localizedCaseInsensitiveContains("Successfully paired") else {
             throw ShellError(output.trimmingCharacters(in: .whitespacesAndNewlines))
         }
+        guard let guid = output.range(of: #"(?<=\[guid=)[^\]]+"#, options: .regularExpression) else { return nil }
+        return output[guid] + "._adb-tls-connect._tcp"
     }
 
     static func connect(_ address: String) async throws {
@@ -175,7 +178,11 @@ enum Adb {
     }
 
     static func disconnect(_ address: String) async throws {
-        _ = try await text(["disconnect", address], timeout: .seconds(10))
+        do {
+            _ = try await text(["disconnect", address], timeout: .seconds(10))
+        } catch let error where error.localizedDescription.contains("no such device") {
+            // It went away by itself meanwhile.
+        }
     }
 
     /// Switches a USB device to adb over TCP on port 5555 and connects to it there, the way that works on any
@@ -213,8 +220,13 @@ struct AdbDevice: Hashable, Sendable {
 
     var isEmulator: Bool { serial.hasPrefix("emulator-") }
     /// Connected over the network: `ip:port`, or a paired device's mDNS name.
-    var isWireless: Bool { serial.contains(":") || serial.contains("._adb-tls-connect.") }
+    var isWireless: Bool { Self.isWireless(serial) }
     var model: String? { info["model"]?.replacingOccurrences(of: "_", with: " ") }
+
+    static func isWireless(_ serial: String) -> Bool { serial.contains(":") || isService(serial) }
+    /// Whether a serial is the mDNS name of a paired device (`adb-<serial number>-<random>._adb-tls-connect._tcp`),
+    /// the only kind adb connects to by itself.
+    static func isService(_ serial: String) -> Bool { serial.contains("._adb-tls-connect.") }
 
     static func parse(_ text: Substring) -> [AdbDevice] {
         text.split(whereSeparator: \.isNewline).compactMap { line in

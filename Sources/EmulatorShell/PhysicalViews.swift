@@ -108,8 +108,9 @@ struct PhysicalActions: View {
                 NSWorkspace.shared.open(FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0])
             }
             Divider()
-            if device.isWireless {
-                Button("断开连接") { phones.disconnect(device.id) }
+            if !device.wirelessSerials.isEmpty {
+                Button(device.isWireless ? "断开连接" : "断开 Wi-Fi 连接") { phones.disconnect(device.id) }
+                    .disabled(phones.busy.contains(device.id))
             }
             Button("重启设备") { phones.reboot(device.id) }
         } else {
@@ -117,7 +118,8 @@ struct PhysicalActions: View {
                 .disabled(phones.busy.contains(device.id))
         }
         if device.isWireless || device.pairedAt != nil {
-            Button("忘记此设备") { phones.forget(device.id) }
+            Button("忘记此设备…") { ForgetPrompt.show(for: device, phones: phones) }
+                .disabled(phones.busy.contains(device.id))
         }
     }
 
@@ -402,20 +404,23 @@ private struct OfflineView: View {
                     }
                 }
             }
-            Text(device.isWireless
+            Text(device.wasDisconnected
+                 ? "你断开了这台设备，它不会自动连回来，本 App 运行时其他程序也不能通过无线调试连着它。要再用它，点“重新连接”。"
+                 : device.isWireless
                  ? "设备休眠、换了网络或关了“无线调试”都会断开。配对过的设备会一直列在这里，回到同一网络后通常会自动连上。"
                  : "adb 报告这台设备离线。拔下数据线再插上，或者点“重新连接”。")
                 .fixedSize(horizontal: false, vertical: true)
             InfoGroup(title: "连接", rows: [
-                ("上次地址", device.address ?? "—"),
+                ("上次地址", device.address ?? device.service ?? "—"),
                 ("配对时间", device.pairedAt.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? "—"),
             ])
             HStack(spacing: 8) {
                 Button("重新连接") { manager.phones.reconnect(device.id) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(manager.phones.busy.contains(device.id) || (device.address == nil && device.serials.isEmpty))
+                    .disabled(manager.phones.busy.contains(device.id) || (!device.isWireless && device.serials.isEmpty))
                 if device.isWireless {
-                    Button("忘记此设备", role: .destructive) { manager.phones.forget(device.id) }
+                    Button("忘记此设备…", role: .destructive) { ForgetPrompt.show(for: device, phones: manager.phones) }
+                        .disabled(manager.phones.busy.contains(device.id))
                 }
             }
             .controlSize(.large)
@@ -494,6 +499,31 @@ struct PhysicalToast: View {
                 try? await Task.pause(for: .seconds(5))
                 if phones.toast?.id == toast.id { withAnimation { phones.toast = nil } }
             }
+        }
+    }
+}
+
+/// Asks before forgetting a device.
+@MainActor
+enum ForgetPrompt {
+    /// Says what forgetting does and, for a device paired with Wireless debugging, what only the device can do.
+    static func show(for device: PhysicalDevice, phones: PhysicalDeviceStore) {
+        let paired = device.service != nil || device.serials.contains(where: AdbDevice.isService)
+        let alert = NSAlert()
+        alert.messageText = "忘记“\(device.name)”？"
+        alert.informativeText = (device.wirelessSerials.isEmpty ? "它会从列表中移除" : "它的 Wi-Fi 连接会断开，并从列表中移除")
+            + (paired
+               ? "，以后不再自动连接。要再通过 Wi-Fi 使用它，需要在这里重新配对；在那之前，本 App 运行时 Android Studio 等程序也不能通过无线调试连着它。\n\n设备上的配对记录不能从 Mac 删除。要一并清除，请在设备的“开发者选项 › 无线调试 › 已配对的设备”里移除这台 Mac。"
+               : "。以后可以用数据线再切换为无线连接。")
+        alert.addButton(withTitle: "忘记").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            if response == .alertFirstButtonReturn { phones.forget(device.id) }
+        }
+        if let window = NSApp.keyWindow, window.isVisible, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
         }
     }
 }

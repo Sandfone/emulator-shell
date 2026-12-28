@@ -437,7 +437,7 @@ they report the same serial number, as some cheap ones do.
 |---|---|
 | Authorized | Live preview (`screencap` every 2 s while selected, the stream's frames while it runs), 投屏, 截图, 录屏, and a "⋯" menu: switch to Wi-Fi (`adb tcpip 5555` + `adb connect`), install an APK or copy files, reboot, disconnect / forget a Wi-Fi device |
 | Unauthorized | How to allow USB debugging on the device; it turns into the above once allowed |
-| Offline | A paired Wi-Fi device away from the network stays listed (remembered in the defaults, `pairedDevices`) with 重新连接 and 忘记此设备 |
+| Offline | A paired Wi-Fi device that is away from the network or was disconnected stays listed (remembered in the defaults, `pairedDevices`) with 重新连接 and 忘记此设备 |
 | None connected | A "连接 Android 设备…" row with the steps for USB and a link to Wi-Fi pairing |
 | Gone | A selected device that goes away (unplugged, forgotten) leaves "设备已断开" in the pane, and is shown again when it comes back |
 
@@ -445,6 +445,17 @@ they report the same serial number, as some cheap ones do.
 `WIFI:T:ADB;S:<name>;P:<password>;;` that the device scans under Wireless debugging, after which the device
 offers that pairing service over mDNS and `adb pair` completes it; or the device's six-digit code for a
 pairing service found with `adb mdns services`. adb then connects to paired devices by itself.
+
+**Disconnecting and forgetting.** 断开连接 closes the device's Wi-Fi connections (a USB one stays) and keeps
+the device listed as offline until 重新连接. 忘记此设备 also removes it from the list; to use it over Wi-Fi
+again, pair it again. adb connects to a device paired with Wireless debugging whenever it announces itself
+(Wireless debugging turned on, a new port, adb's server started) and has no way to leave one device alone, so
+the app remembers the mDNS names (`adb-<serial>-<random>._adb-tls-connect._tcp`) of the devices
+disconnected or forgotten (`keptAwayDevices` in the defaults) and disconnects them each time they come back.
+The adb server is shared, so while the app runs, Android Studio cannot stay connected to such a device over
+Wireless debugging either. A device's own record of the pairing cannot be deleted from the computer: remove the
+computer on the device, under Wireless debugging › Paired devices. `ip:port` connections (切换为无线连接) are not
+kept away, as adb does not make them by itself.
 
 **Mirroring** runs scrcpy-server 5.0.1 (`vendor/scrcpy`, Apache 2.0) on the device: it is pushed to
 `/data/local/tmp` (each time, as it deletes itself on start) and started with `app_process`; one

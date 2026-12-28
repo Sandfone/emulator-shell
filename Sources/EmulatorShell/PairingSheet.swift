@@ -23,6 +23,9 @@ final class PairingModel {
     let serviceName = "emulator-shell-" + String(Int.random(in: 100_000...999_999))
     let password = String((0..<10).map { _ in "abcdefghjkmnpqrstuvwxyz23456789".randomElement()! })
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private let phones: PhysicalDeviceStore
+
+    init(phones: PhysicalDeviceStore) { self.phones = phones }
 
     var qrImage: NSImage? {
         let filter = CIFilter.qrCodeGenerator()
@@ -72,7 +75,7 @@ final class PairingModel {
     private func pair(_ service: Adb.MdnsService, code: String) async {
         phase = .pairing
         do {
-            try await Adb.pair(address: service.address, code: code)
+            try await phones.pair(address: service.address, code: code)
             phase = .paired(service.host)
         } catch {
             phase = .failed(error.localizedDescription)
@@ -87,8 +90,13 @@ final class PairingModel {
 
 struct PairingSheet: View {
     let manager: DeviceManager
-    @State private var model = PairingModel()
+    @State private var model: PairingModel
     @Environment(\.dismiss) private var dismiss
+
+    init(manager: DeviceManager) {
+        self.manager = manager
+        _model = State(initialValue: PairingModel(phones: manager.phones))
+    }
 
     var body: some View {
         VStack(spacing: 18) {

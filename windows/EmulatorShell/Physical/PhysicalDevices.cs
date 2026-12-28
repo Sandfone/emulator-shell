@@ -36,14 +36,20 @@ sealed record PhysicalDevice(
     /// For a paired Wi-Fi device: where it was last reached, and when.
     string? Address = null,
     DateTime? LastSeen = null,
-    DateTime? PairedAt = null)
+    DateTime? PairedAt = null,
+    /// The mDNS name it is connected by with Wireless debugging, whose port changes each time.
+    string? Service = null,
+    /// The user disconnected it, so it stays offline until they connect it again.
+    bool WasDisconnected = false)
 {
     public bool IsOnline => State == PhysicalState.Online && Serial != null;
+    /// The adb serials of its Wi-Fi connections.
+    public List<string> WirelessSerials => Serials.Where(AdbDevice.IsWirelessSerial).ToList();
 
     public bool Equals(PhysicalDevice? other) =>
         other != null && other.Id == Id && other.Serial == Serial && other.Serials.SequenceEqual(Serials) && other.State == State
         && other.IsWireless == IsWireless && other.Name == Name && Equals(other.Info, Info) && other.Address == Address
-        && other.LastSeen == LastSeen && other.PairedAt == PairedAt;
+        && other.LastSeen == LastSeen && other.PairedAt == PairedAt && other.Service == Service && other.WasDisconnected == WasDisconnected;
 
     public override int GetHashCode() => HashCode.Combine(Id, State, Name);
 }
@@ -101,6 +107,11 @@ sealed partial class PhysicalDeviceStore
     private readonly Dictionary<string, int> failures = [];
     private readonly HashSet<string> opening = [];
     private List<AdbDevice> adbDevices = [];
+    /// adb's latest list, with the devices `adbDevices` leaves out.
+    private List<AdbDevice> adbReport = [];
+    /// Connections being closed, by adb serial: no longer listed, though adb may still report them.
+    private readonly HashSet<string> closing = [];
+    private bool isPairing;
     private readonly Dictionary<string, DeviceInfo> infos = [];
     private readonly HashSet<string> fetching = [];
     private AdbDeviceTracker? tracker;
@@ -109,6 +120,7 @@ sealed partial class PhysicalDeviceStore
     private uint clipboardSequence;
 
     private const string PairedKey = "pairedDevices";
+    private const string KeptAwayKey = "keptAwayDevices";
     /// `EMULATOR_SHELL_MIRROR_EMULATORS=1` lists emulators here too (scrcpy works with them), for trying the
     /// physical-device features without a phone.
     private static readonly bool ListsEmulators = Environment.GetEnvironmentVariable("EMULATOR_SHELL_MIRROR_EMULATORS") == "1";
@@ -135,7 +147,8 @@ sealed partial class PhysicalDeviceStore
     private void AdbChanged(List<AdbDevice> list)
     {
         Log.Debug($"adb devices: {string.Join(", ", list.Select(d => $"{d.Serial} {d.State}"))}");
-        adbDevices = list.Where(d => !d.IsEmulator || ListsEmulators).ToList();
+        adbReport = list;
+        adbDevices = WithoutKeptAway(list.Where(d => !d.IsEmulator || ListsEmulators));
         var online = adbDevices.Where(d => d.State == "device").Select(d => d.Serial).ToHashSet();
         foreach (var serial in infos.Keys.Where(k => !online.Contains(k)).ToList()) infos.Remove(serial);
         foreach (var device in adbDevices.Where(d => d.State == "device" && !infos.ContainsKey(d.Serial))) FetchInfo(device.Serial);
@@ -233,14 +246,17 @@ sealed partial class PhysicalDeviceStore
                 _ => PhysicalState.Offline,
             };
             var name = info?.MarketName ?? (state == PhysicalState.Unauthorized ? "未授权的设备" : primary.Model ?? primary.Serial);
-            string? address = null;
+            string? address = null, service = null;
             DateTime? pairedAt = null;
-            if (usable.FirstOrDefault(m => m.IsWireless) is { } wireless && info?.SerialNumber is { } wirelessSerial)
+            var wireless = usable.Where(m => m.IsWireless).ToList();
+            if (wireless.Count > 0 && info?.SerialNumber is { } wirelessSerial)
             {
                 // Remembered so the device stays listed while it is away, and can be reached again.
                 var entry = paired[wirelessSerial] as JsonObject ?? new JsonObject();
                 entry["name"] = name;
-                if (wireless.Serial.Contains(':')) entry["address"] = wireless.Serial;
+                foreach (var connection in wireless)
+                    entry[AdbDevice.IsService(connection.Serial) ? "service" : "address"] = connection.Serial;
+                entry.Remove("disconnected");
                 entry["lastSeen"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 entry["pairedAt"] ??= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 paired[wirelessSerial] = entry;
@@ -249,10 +265,11 @@ sealed partial class PhysicalDeviceStore
             if (info?.SerialNumber is { } known && paired[known] is JsonObject remembered)
             {
                 address = remembered["address"]?.GetValue<string>();
+                service = remembered["service"]?.GetValue<string>();
                 pairedAt = Time(remembered["pairedAt"]);
             }
             list.Add(new PhysicalDevice("device:" + key, primary.State == "device" ? primary.Serial : null, members.Select(m => m.Serial).ToList(),
-                                        state, primary.IsWireless, name, info, address, null, pairedAt));
+                                        state, primary.IsWireless, name, info, address, null, pairedAt, service));
         }
         var present = list.Select(d => d.Info?.SerialNumber).Where(s => s != null).Concat(order).ToHashSet();
         foreach (var (serialNumber, node) in paired)
@@ -260,7 +277,8 @@ sealed partial class PhysicalDeviceStore
             if (present.Contains(serialNumber) || node is not JsonObject entry) continue;
             list.Add(new PhysicalDevice("device:" + serialNumber, null, [], PhysicalState.Offline, true,
                                         entry["name"]?.GetValue<string>() ?? serialNumber, null, entry["address"]?.GetValue<string>(),
-                                        Time(entry["lastSeen"]), Time(entry["pairedAt"])));
+                                        Time(entry["lastSeen"]), Time(entry["pairedAt"]), entry["service"]?.GetValue<string>(),
+                                        entry["disconnected"]?.GetValue<bool>() ?? false));
         }
         if (pairedChanged) PairedDevices = paired;
         static int Rank(PhysicalDevice device) => device.State switch
@@ -283,6 +301,76 @@ sealed partial class PhysicalDeviceStore
     {
         get => Settings.Get(PairedKey)?.DeepClone() as JsonObject ?? new JsonObject();
         set => Settings.Set(PairedKey, value);
+    }
+
+    /// mDNS names of the devices the user disconnected or forgot. adb connects to every device it is paired with
+    /// whenever that device announces itself (Wireless debugging turned on, a new port, adb's server started),
+    /// and cannot be told to leave one alone, so the app disconnects these again. `ip:port` connections are not
+    /// kept here: adb does not make those by itself, and the address may be another device's tomorrow.
+    private static HashSet<string> KeptAway
+    {
+        get => (Settings.Get(KeptAwayKey) as JsonArray ?? new JsonArray()).Select(n => n?.GetValue<string>()).OfType<string>().ToHashSet();
+        set => Settings.Set(KeptAwayKey, new JsonArray(value.Order(StringComparer.Ordinal).Select(s => (JsonNode?)s).ToArray()));
+    }
+
+    /// `list` without the connections being closed and the kept-away devices, which are disconnected if adb
+    /// brought them back.
+    private List<AdbDevice> WithoutKeptAway(IEnumerable<AdbDevice> list)
+    {
+        var away = KeptAway;
+        var kept = new List<AdbDevice>();
+        foreach (var device in list)
+        {
+            if (closing.Contains(device.Serial)) continue;
+            if (!away.Contains(device.Serial))
+            {
+                kept.Add(device);
+                continue;
+            }
+            // Whether this is the device being paired is known once that is done.
+            if (isPairing) continue;
+            // However often it comes back: adb may connect several times within seconds as a device announces
+            // itself, which looks no different from someone connecting it in Android Studio or a terminal.
+            Log.Info($"{device.Serial} came back by itself; disconnecting it");
+            closing.Add(device.Serial);
+            SendAway(device.Serial);
+        }
+        return kept;
+    }
+
+    private async void SendAway(string serial)
+    {
+        // After the list being gone through is in place, which closing the connection replaces.
+        await Task.Yield();
+        try
+        {
+            await Close(serial);
+        }
+        catch (Exception error)
+        {
+            Log.Error($"cannot disconnect {serial}: {error.Message}");
+        }
+    }
+
+    /// Disconnects one connection, which is in `closing` until adb's list has caught up. One that cannot be
+    /// disconnected is listed again.
+    private async Task Close(string serial)
+    {
+        try
+        {
+            await Adb.Disconnect(serial);
+            await Task.Delay(1000);
+        }
+        catch
+        {
+            AllowBack(serial);
+            throw;
+        }
+        finally
+        {
+            closing.Remove(serial);
+            AdbChanged(adbReport);
+        }
     }
 
     // Options
@@ -759,24 +847,122 @@ sealed partial class PhysicalDeviceStore
 
     public void Reconnect(string id) => Run(id, "重新连接", async device =>
     {
-        if (device.Address is { } address && (device.Serial == null || device.IsWireless)) await Adb.Connect(address);
-        else if ((device.Serial ?? device.Serials.FirstOrDefault()) is { } serial) await Adb.Text(["reconnect"], serial, TimeSpan.FromSeconds(10));
+        if ((device.Serial ?? device.Serials.FirstOrDefault()) is { } serial)
+        {
+            await Adb.Text(["reconnect"], serial, TimeSpan.FromSeconds(10));
+            return;
+        }
+        // By its mDNS name if it is on the network with Wireless debugging, else where it was last reached.
+        var prefix = $"adb-{id["device:".Length..]}-";
+        List<string> services = [];
+        try
+        {
+            services = (await Adb.MdnsServices()).Where(s => s.IsConnect).Select(s => $"{s.Name}.{s.Type}").ToList();
+        }
+        catch (Exception error)
+        {
+            Log.Debug($"adb mdns services: {error.Message}");
+        }
+        var target = services.FirstOrDefault(s => s == device.Service) ?? services.FirstOrDefault(s => s.StartsWith(prefix, StringComparison.Ordinal))
+                     ?? device.Address
+                     ?? throw new ShellException("在局域网里没有找到这台设备。请确认它和这台电脑连着同一个 Wi-Fi，并且打开了“无线调试”。");
+        AllowBack(target, device.Service);
+        await Adb.Connect(target);
     });
 
-    public void Disconnect(string id) => Run(id, "断开连接", async device =>
+    /// Pairs with a device over Wi-Fi. adb then connects to it, also if it was disconnected or forgotten before.
+    public async Task Pair(string address, string code)
     {
-        foreach (var serial in device.Serials.Where(s => s.Contains(':'))) await Adb.Disconnect(serial);
-    });
+        isPairing = true;
+        try
+        {
+            if (await Adb.Pair(address, code) is not { } service) return;
+            AllowBack(service);
+            ConnectPaired(service);
+        }
+        finally
+        {
+            isPairing = false;
+            AdbChanged(adbReport);
+        }
+    }
 
-    /// Forgets a paired Wi-Fi device: it is disconnected and no longer listed while away.
+    /// adb connects as the device announces itself, which one that has been on the network all along may not do again.
+    private async void ConnectPaired(string service)
+    {
+        await Task.Delay(3000);
+        if (adbReport.Any(d => d.Serial == service)) return;
+        try
+        {
+            await Adb.Connect(service);
+        }
+        catch (Exception error)
+        {
+            Log.Debug($"cannot connect to {service} yet: {error.Message}");
+        }
+    }
+
+    /// The devices with these mDNS names may be connected again.
+    private static void AllowBack(params string?[] services)
+    {
+        var away = KeptAway;
+        if (away.RemoveWhere(s => services.Contains(s)) > 0) KeptAway = away;
+    }
+
+    /// Closes a device's Wi-Fi connections and keeps adb from bringing them back by itself; the device stays
+    /// listed, to be connected again.
+    public void Disconnect(string id)
+    {
+        if (Device(id) is not { } device || Busy.Contains(id)) return;
+        var paired = PairedDevices;
+        if (SerialNumber(device) is { } serialNumber && paired[serialNumber] is JsonObject entry)
+        {
+            entry["disconnected"] = true;
+            PairedDevices = paired;
+        }
+        CloseWireless(device);
+    }
+
+    /// Forgets a Wi-Fi device: it is disconnected, no longer listed while away and no longer connected
+    /// automatically. The device still trusts this PC; only its own Wireless debugging settings can end that.
     public void Forget(string id)
     {
-        if (Device(id) is not { } device) return;
+        if (Device(id) is not { } device || Busy.Contains(id)) return;
         var paired = PairedDevices;
-        if ((device.Info?.SerialNumber ?? (device.Serial == null ? id["device:".Length..] : null)) is { } serialNumber) paired.Remove(serialNumber);
-        PairedDevices = paired;
-        if (device.Serials.Any(s => s.Contains(':'))) Disconnect(id);
-        Rebuild();
+        if (SerialNumber(device) is { } serialNumber && paired.Remove(serialNumber)) PairedDevices = paired;
+        // Its window would wait for it to come back.
+        if (device.Serials.All(AdbDevice.IsWirelessSerial)) sessions.GetValueOrDefault(id)?.Close();
+        CloseWireless(device);
+    }
+
+    /// The key of a device's `PairedDevices` entry.
+    private static string? SerialNumber(PhysicalDevice device) =>
+        device.Info?.SerialNumber ?? (device.Serial == null ? device.Id["device:".Length..] : null);
+
+    private void CloseWireless(PhysicalDevice device)
+    {
+        var serials = device.WirelessSerials;
+        var away = KeptAway;
+        away.UnionWith(serials.Append(device.Service).OfType<string>().Where(AdbDevice.IsService));
+        KeptAway = away;
+        closing.UnionWith(serials);
+        Run(device.Id, "断开连接", async _ =>
+        {
+            Exception? failure = null;
+            foreach (var serial in serials)
+            {
+                try
+                {
+                    await Close(serial);
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            }
+            if (failure != null) throw failure;
+        });
+        AdbChanged(adbReport);
         Changed?.Invoke();
     }
 

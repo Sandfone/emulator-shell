@@ -117,8 +117,10 @@ sealed partial class DeviceSession
                 break;
             case ScrcpyStream.Phase.Ended:
                 if (State == SessionState.Stopped || physical is not { } link) return;
-                const string reconnects = "重新插上数据线，或回到同一个 Wi-Fi，会自动继续。";
-                chrome?.ShowOverlay(streamState.Message == null || link.Store.Device(link.Id)?.IsOnline == false
+                var device = link.Store.Device(link.Id);
+                var reconnects = device?.WasDisconnected == true
+                    ? "在模拟器管理器里点“重新连接”，会自动继续。" : "重新插上数据线，或回到同一个 Wi-Fi，会自动继续。";
+                chrome?.ShowOverlay(streamState.Message == null || device?.IsOnline == false
                                     ? $"设备已断开\n{reconnects}" : $"投屏中断了\n{streamState.Message}");
                 break;
         }

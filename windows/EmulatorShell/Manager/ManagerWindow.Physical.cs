@@ -206,16 +206,37 @@ sealed partial class ManagerWindow
                 Add("安装 APK 或传文件…", () => ChooseFilesFor(device.Id));
                 Add("打开桌面（截图和录屏）", PhysicalDeviceStore.RevealDesktop);
                 menu.Items.Add(new MenuFlyoutSeparator());
-                if (device.IsWireless) Add("断开连接", () => Phones.Disconnect(device.Id));
+                if (device.WirelessSerials.Count > 0)
+                    Add(device.IsWireless ? "断开连接" : "断开 Wi-Fi 连接", () => Phones.Disconnect(device.Id), !busy);
                 Add("重启设备", () => Phones.Reboot(device.Id));
             }
             else
             {
                 Add("重新连接", () => Phones.Reconnect(device.Id), !busy);
             }
-            if (device.IsWireless || device.PairedAt != null) Add("忘记此设备", () => Phones.Forget(device.Id));
+            if (device.IsWireless || device.PairedAt != null) Add("忘记此设备…", () => _ = ConfirmForget(device), !busy);
         };
         return menu;
+    }
+
+    /// Says what forgetting does and, for a device paired with Wireless debugging, what only the device can do.
+    private async Task ConfirmForget(PhysicalDevice device)
+    {
+        var paired = device.Service != null || device.Serials.Any(AdbDevice.IsService);
+        var text = (device.WirelessSerials.Count == 0 ? "它会从列表中移除" : "它的 Wi-Fi 连接会断开，并从列表中移除")
+                   + (paired
+                       ? "，以后不再自动连接。要再通过 Wi-Fi 使用它，需要在这里重新配对；在那之前，本 App 运行时 Android Studio 等程序也不能通过无线调试连着它。\n\n"
+                         + "设备上的配对记录不能从电脑删除。要一并清除，请在设备的“开发者选项 › 无线调试 › 已配对的设备”里移除这台电脑。"
+                       : "。以后可以用数据线再切换为无线连接。");
+        var result = await ShowDialog(new ContentDialog
+        {
+            Title = $"忘记“{device.Name}”？",
+            Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = "忘记",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+        });
+        if (result == ContentDialogResult.Primary) Phones.Forget(device.Id);
     }
 
     private async void ChooseFilesFor(string id)
@@ -236,7 +257,7 @@ sealed partial class ManagerWindow
             var device = manager.SelectedPhysical;
             var info = device?.Info;
             return $"phys:{manager.Selection}:{Phones.AdbInstalled}:{Phones.InstallProgress:0.00}:{device?.State}:{device?.Name}:{device?.Serial}:"
-                   + $"{string.Join(",", device?.Serials ?? [])}:{device?.LastSeen}:{info?.BatteryLevel}:{info?.Charging}:{info?.StorageFree}:"
+                   + $"{string.Join(",", device?.Serials ?? [])}:{device?.LastSeen}:{device?.WasDisconnected}:{device?.Service}:{info?.BatteryLevel}:{info?.Charging}:{info?.StorageFree}:"
                    + $"{info?.InputBlocked}:{Phones.IsMirroring(manager.Selection ?? "")}:{Phones.Recordings.ContainsKey(manager.Selection ?? "")}:"
                    + $"{Phones.Busy.Contains(manager.Selection ?? "")}:{Phones.InputRefused.Contains(manager.Selection ?? "")}";
         }
@@ -591,14 +612,14 @@ sealed partial class ManagerWindow
         {
             Content = "重新连接",
             Style = (Style)Application.Current.Resources["AccentButtonStyle"],
-            IsEnabled = !Phones.Busy.Contains(device.Id) && (device.Address != null || device.Serials.Count > 0),
+            IsEnabled = !Phones.Busy.Contains(device.Id) && (device.IsWireless || device.Serials.Count > 0),
         };
         reconnect.Click += (_, _) => Phones.Reconnect(device.Id);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { reconnect } };
         if (device.IsWireless)
         {
-            var forget = new Button { Content = "忘记此设备" };
-            forget.Click += (_, _) => Phones.Forget(device.Id);
+            var forget = new Button { Content = "忘记此设备…", IsEnabled = !Phones.Busy.Contains(device.Id) };
+            forget.Click += (_, _) => _ = ConfirmForget(device);
             buttons.Children.Add(forget);
         }
         var panel = new StackPanel
@@ -625,12 +646,14 @@ sealed partial class ManagerWindow
                 },
                 new TextBlock
                 {
-                    Text = device.IsWireless
+                    Text = device.WasDisconnected
+                        ? "你断开了这台设备，它不会自动连回来，本 App 运行时其他程序也不能通过无线调试连着它。要再用它，点“重新连接”。"
+                        : device.IsWireless
                         ? "设备休眠、换了网络或关了“无线调试”都会断开。配对过的设备会一直列在这里，回到同一网络后通常会自动连上。"
                         : "adb 报告这台设备离线。拔下数据线再插上，或者点“重新连接”。",
                     TextWrapping = TextWrapping.Wrap,
                 },
-                InfoGroup("连接", [("上次地址", device.Address ?? "—"), ("配对时间", device.PairedAt is { } paired ? $"{paired:yyyy-MM-dd}" : "—")]),
+                InfoGroup("连接", [("上次地址", device.Address ?? device.Service ?? "—"), ("配对时间", device.PairedAt is { } paired ? $"{paired:yyyy-MM-dd}" : "—")]),
                 buttons,
             },
         };
@@ -702,5 +725,5 @@ sealed partial class ManagerWindow
 
     // Pairing
 
-    private Task ShowPairing() => ShowDialog(new PairingDialog());
+    private Task ShowPairing() => ShowDialog(new PairingDialog(Phones));
 }

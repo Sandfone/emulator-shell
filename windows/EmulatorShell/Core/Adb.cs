@@ -172,11 +172,13 @@ static partial class Adb
         return services;
     }
 
-    /// Pairs with a device showing a pairing code or scanning this app's QR code (Android 11+).
-    public static async Task Pair(string address, string code)
+    /// Pairs with a device showing a pairing code or scanning this app's QR code (Android 11+); returns the
+    /// serial it will be connected by (its mDNS name), which adb reports as `[guid=adb-…]`.
+    public static async Task<string?> Pair(string address, string code)
     {
         var output = await Text(["pair", address, code], timeout: TimeSpan.FromSeconds(20));
         if (!output.Contains("Successfully paired", StringComparison.OrdinalIgnoreCase)) throw new ShellException(output.Trim());
+        return PairedGuid().Match(output) is { Success: true } guid ? guid.Groups[1].Value + "._adb-tls-connect._tcp" : null;
     }
 
     public static async Task Connect(string address)
@@ -185,7 +187,17 @@ static partial class Adb
         if (!output.Contains("connected to")) throw new ShellException(output.Trim());
     }
 
-    public static Task Disconnect(string address) => Text(["disconnect", address], timeout: TimeSpan.FromSeconds(10));
+    public static async Task Disconnect(string address)
+    {
+        try
+        {
+            await Text(["disconnect", address], timeout: TimeSpan.FromSeconds(10));
+        }
+        catch (ShellException error) when (error.Message.Contains("no such device"))
+        {
+            // It went away by itself meanwhile.
+        }
+    }
 
     /// Switches a USB device to adb over TCP on port 5555 and connects to it there, the way that works on any
     /// Android version; returns the address.
@@ -216,6 +228,8 @@ static partial class Adb
 
     [GeneratedRegex(@"inet ([0-9.]+)")]
     private static partial Regex InetAddress();
+    [GeneratedRegex(@"\[guid=([^\]]+)\]")]
+    private static partial Regex PairedGuid();
 }
 
 /// One line of `adb devices -l` / `adb track-devices -l`.
@@ -223,8 +237,13 @@ sealed partial record AdbDevice(string Serial, string State, IReadOnlyDictionary
 {
     public bool IsEmulator => Serial.StartsWith("emulator-");
     /// Connected over the network: `ip:port`, or a paired device's mDNS name.
-    public bool IsWireless => Serial.Contains(':') || Serial.Contains("._adb-tls-connect.");
+    public bool IsWireless => IsWirelessSerial(Serial);
     public string? Model => Info.GetValueOrDefault("model")?.Replace('_', ' ');
+
+    public static bool IsWirelessSerial(string serial) => serial.Contains(':') || IsService(serial);
+    /// Whether a serial is the mDNS name of a paired device (`adb-<serial number>-<random>._adb-tls-connect._tcp`),
+    /// the only kind adb connects to by itself.
+    public static bool IsService(string serial) => serial.Contains("._adb-tls-connect.");
 
     public static List<AdbDevice> Parse(string text)
     {

@@ -37,12 +37,14 @@ sealed partial class PairingDialog : ContentDialog
     private readonly string password = new(Enumerable.Range(0, 10).Select(_ => "abcdefghjkmnpqrstuvwxyz23456789"[Random.Shared.Next(31)]).ToArray());
     private readonly CancellationTokenSource watching = new();
     private readonly StackPanel root = new() { Spacing = 18, Width = 560 };
+    private readonly PhysicalDeviceStore phones;
     private BitmapImage? qrImage;
     /// What the code page showed last, so that a poll finding the same devices does not redraw it under the user.
     private string servicesShown = "";
 
-    public PairingDialog()
+    public PairingDialog(PhysicalDeviceStore phones)
     {
+        this.phones = phones;
         Title = "通过 Wi-Fi 配对设备";
         CloseButtonText = "取消";
         Resources["ContentDialogMaxWidth"] = 640.0;
@@ -122,7 +124,7 @@ sealed partial class PairingDialog : ContentDialog
         Rebuild();
         try
         {
-            await Adb.Pair(service.Address, secret);
+            await phones.Pair(service.Address, secret);
             phase = new Phase.Paired(service.Host);
         }
         catch (Exception error)

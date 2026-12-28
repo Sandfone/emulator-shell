@@ -1598,8 +1598,10 @@ final class DeviceSession {
             if state == .booting { state = .running }
         case let .ended(message):
             guard state != .stopped else { return }
-            let reconnects = "重新插上数据线，或回到同一个 Wi-Fi，会自动继续。"
-            chrome?.showOverlay(message == nil || physical?.store?.device(physical?.id ?? "")?.isOnline == false
+            let device = physical?.store?.device(physical?.id ?? "")
+            let reconnects = device?.wasDisconnected == true
+                ? "在设备管理器里点“重新连接”，会自动继续。" : "重新插上数据线，或回到同一个 Wi-Fi，会自动继续。"
+            chrome?.showOverlay(message == nil || device?.isOnline == false
                                 ? "设备已断开\n\(reconnects)" : "投屏中断了\n\(message ?? "")")
         }
     }
