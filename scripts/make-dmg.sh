@@ -3,7 +3,7 @@
 # landscape Android screen, the app to drag onto Applications, and 检查开发环境, a script that checks the
 # Android SDK, Java, AVDs and connected phones. The disk image and its volume carry the app's icon.
 # Finder lays out the window, so the first run asks to let Terminal (or whatever runs this) control Finder.
-# Usage: scripts/make-dmg.sh
+# Usage: scripts/make-dmg.sh [--universal]   (--universal: one app for Apple silicon and Intel, <arch> = universal)
 set -euo pipefail
 
 root=${0:A:h:h}
@@ -11,6 +11,10 @@ cd "$root"
 
 version="1.0.$(git rev-list --count HEAD)"
 arch=$(uname -m)
+if [[ ${1:-} == --universal ]]; then
+    arch=universal
+    export EMULATOR_SHELL_ARCHS="arm64 x86_64"
+fi
 name="Emulator Shell"
 work="$root/.build/dmg"
 stage="$work/stage"

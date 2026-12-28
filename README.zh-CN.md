@@ -28,7 +28,7 @@ swift build
 
 `scripts/make-app.sh` 构建 release 版本并安装为 `~/Applications/Emulator Shell.app`（也可以用参数指定其他文件夹），这样就能从启动台、聚焦搜索或程序坞打开管理器。修改代码后需重新运行。Bundle identifier 是 `EmulatorShell`，与直接运行可执行文件时的 defaults 域相同，因此无论以哪种方式启动，窗口大小和设置都是同一份。
 
-`scripts/make-dmg.sh` 构建供其他 Mac 使用的安装包 `dist/EmulatorShell-<version>-<arch>.dmg`（约 12 MB，版本号与 Windows 一样为 1.0.<提交数>）。磁盘映像文件、其卷和窗口都带有 App 的图标。窗口画成一块横屏的 Android 屏幕（`scripts/make-dmg-art.swift`）：带版本号的状态栏、从 App 滑向“应用程序”的手势，以及一张“检查开发环境”卡片（`scripts/dmg/检查开发环境.command`）。该卡片在终端中打开，按 `Sdk.swift` 查找的方式检查 App 所需的一切：SDK、emulator、adb、cmdline-tools、Java、AVD（标出面向其他处理器的 AVD）、已连接的手机以及是否安装了 SDK 转发器，并给出每项的修复方法，最后询问是否打开 App。窗口布局由访达完成，所以第一次运行时会请求允许终端控制访达。App 只做了 ad hoc 签名、未经公证，因此在别的 Mac 上第一次需要右键 › 打开。
+`scripts/make-dmg.sh` 构建供其他 Mac 使用的安装包 `dist/EmulatorShell-<version>-<arch>.dmg`（约 12 MB，版本号与 Windows 一样为 1.0.<提交数>）；`scripts/make-dmg.sh --universal` 构建同时支持 Apple 芯片和 Intel 的安装包，`<arch>` 为 `universal`（约 24 MB）。两种处理器在同一次 `swift build` 中构建：若分开构建，Swift Build 会把 protoc 插件的工具也编译成另一种处理器的版本，没有 Rosetta 的 Apple 芯片 Mac 无法运行它们。磁盘映像文件、其卷和窗口都带有 App 的图标。窗口画成一块横屏的 Android 屏幕（`scripts/make-dmg-art.swift`）：带版本号的状态栏、从 App 滑向“应用程序”的手势，以及一张“检查开发环境”卡片（`scripts/dmg/检查开发环境.command`）。该卡片在终端中打开，按 `Sdk.swift` 查找的方式检查 App 所需的一切：SDK、emulator、adb、cmdline-tools、Java、AVD（标出面向其他处理器的 AVD）、已连接的手机以及是否安装了 SDK 转发器，并给出每项的修复方法，最后询问是否打开 App。窗口布局由访达完成，所以第一次运行时会请求允许终端控制访达。App 只做了 ad hoc 签名、未经公证，因此在别的 Mac 上第一次需要右键 › 打开。
 
 <p align="center"><img src="docs/images/installer.png" width="500" alt="安装窗口：App、一个滑向“应用程序”的手势，下方是“检查开发环境”卡片"></p>
 

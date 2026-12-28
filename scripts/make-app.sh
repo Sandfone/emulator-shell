@@ -2,6 +2,7 @@
 # Builds a release EmulatorShell and wraps it in "Emulator Shell.app", installed in ~/Applications so it
 # can be started from Launchpad, Spotlight or the Dock. Run it again after changing the code.
 # Usage: scripts/make-app.sh [install folder, default ~/Applications]
+# EMULATOR_SHELL_ARCHS="arm64 x86_64" builds a universal app.
 set -euo pipefail
 
 root=${0:A:h:h}
@@ -10,8 +11,13 @@ app="$dest/Emulator Shell.app"
 work="$root/.build/app"
 
 cd "$root"
-swift build -c release
-bin="$(swift build -c release --show-bin-path)"
+# EMULATOR_SHELL_ARCHS="arm64 x86_64" builds every processor in one go, giving a universal binary. (Built one
+# processor at a time, Swift Build makes the protoc plugin's tools for that processor too, which an Apple
+# silicon Mac without Rosetta cannot run.)
+arch_flags=()
+for a in ${=EMULATOR_SHELL_ARCHS:-}; do arch_flags+=(--arch $a); done
+swift build -c release $arch_flags
+bin="$(swift build -c release $arch_flags --show-bin-path)"
 binary="$bin/EmulatorShell"
 # Symbols that would make the app abort at run time (see the script) stop the build here.
 scripts/check-async-symbols.py "$bin"

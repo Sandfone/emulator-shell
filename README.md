@@ -39,7 +39,10 @@ Run it again after changing the code. The bundle identifier is `EmulatorShell`, 
 the bare executable, so window sizes and settings are the same whichever way the app is started.
 
 `scripts/make-dmg.sh` builds the installer for other Macs, `dist/EmulatorShell-<version>-<arch>.dmg`
-(about 12 MB, the version 1.0.<number of commits> as on Windows). The image, its volume and the window carry the
+(about 12 MB, the version 1.0.<number of commits> as on Windows); `scripts/make-dmg.sh --universal` builds one
+for both Apple silicon and Intel, `<arch>` being `universal` (about 24 MB). Both processors are built in one
+`swift build`: built one at a time, Swift Build would also make the protoc plugin's tools for the other processor,
+which an Apple silicon Mac without Rosetta cannot run. The image, its volume and the window carry the
 app's icon. The window is drawn as a landscape Android screen (`scripts/make-dmg-art.swift`): a status bar with
 the version, a swipe from the app to Applications, and a card for 检查开发环境 (`scripts/dmg/检查开发环境.command`),
 which opens in Terminal and checks what the app needs the way `Sdk.swift` looks for it: the SDK, emulator, adb,

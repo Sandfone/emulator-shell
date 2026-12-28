@@ -4,8 +4,11 @@ name with async frames of different sizes: the linker keeps one definition, and 
 which reserved its own module's size, then runs it in a frame of the wrong size. That has aborted the app
 in swift_task_dealloc ("freed pointer was not the last allocation"); see `Task.pause(for:)`.
 
-Usage: check-async-symbols.py <folder with the *.build folders>   (exit status 1 if any is found)"""
-import collections, glob, re, struct, subprocess, sys
+Usage: check-async-symbols.py <bin folder of swift build>   (exit status 1 if any is found)
+The native build system keeps objects in <bin>/<Module>.build; Swift Build (the default from Swift 6.4) keeps
+them in .build/out/Intermediates.noindex/<package>.build/<config>/<Module>-?.build/Objects-normal/<arch>, one
+folder per processor of a universal build, and each processor is checked on its own."""
+import collections, glob, os, re, struct, subprocess, sys
 
 
 def section(obj, segment, name):
@@ -26,11 +29,36 @@ def section(obj, segment, name):
     return memory
 
 
+def object_sets(folder):
+    """{label: [(module, object file)]}: one set for the native layout, one per processor for Swift Build's."""
+    native = glob.glob(folder + "/*.build/**/*.o", recursive=True)
+    if native:
+        return {"": [(re.search(r"/([^/]+)\.build/", obj).group(1), obj) for obj in native]}
+    config = os.path.basename(os.path.normpath(folder))
+    intermediates = os.path.join(folder, "../../Intermediates.noindex")
+    sets = collections.defaultdict(list)
+    for obj in glob.glob(f"{intermediates}/*.build/{config}/*.build/Objects-normal/*/**/*.o", recursive=True):
+        found = re.search(r"/([^/]+?)(?:-[a-z])?\.build/Objects-normal/([^/]+)/", obj)
+        sets[found.group(2)].append((found.group(1), obj))
+    return sets
+
+
 def main(folder):
+    sets = object_sets(folder)
+    if not sets:
+        print(f"error: no object files found for {folder}", file=sys.stderr)
+        return 1
+    status = 0
+    for arch, objects in sorted(sets.items()):
+        print(f"checking {len(objects)} object files{' for ' + arch if arch else ''}", file=sys.stderr)
+        status |= check(objects)
+    return status
+
+
+def check(objects):
     # An async function pointer (symbol suffix "Tu") is {relative code offset, frame size}, 32 bits each.
     definitions = collections.defaultdict(set)
-    for obj in glob.glob(folder + "/*.build/**/*.o", recursive=True):
-        module = re.search(r"/([^/]+)\.build/", obj).group(1)
+    for module, obj in objects:
         symbols = subprocess.run(["nm", "-m", obj], capture_output=True, text=True).stdout
         sections = {}
         for line in symbols.splitlines():
