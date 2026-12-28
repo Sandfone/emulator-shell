@@ -367,6 +367,8 @@ sealed partial class DeviceSession
         view.RasterScaleChanged += CommitSize;
         view.KeyDown += OnKeyDown;
         view.CharacterReceived += OnCharacterReceived;
+        // A phone's window replaces this once its stream is connected.
+        view.FilesDropped = SendFiles;
         view.ContextRequested += (_, e) =>
         {
             e.Handled = true;
@@ -1683,6 +1685,21 @@ sealed partial class DeviceSession
                 Log.Error($"screenshot failed: {error.Message}");
             }
         });
+    }
+
+    /// Files dropped on an emulator: APKs are installed, other files go to its Download folder.
+    private async void SendFiles(IReadOnlyList<string> paths)
+    {
+        if (State != SessionState.Running || Serial is not { } serial)
+        {
+            ShowToast("设备启动完成后才能安装或传文件", null);
+            return;
+        }
+        ShowToast(Adb.SendingMessage(paths), null);
+        var (text, problems) = await Adb.Send(paths, serial);
+        ShowToast(text, null);
+        if (problems.Count == 0) return;
+        Dialogs.Alert(Window?.Hwnd ?? 0, $"有文件没能传到“{Avd.Name}”", string.Join("\n", problems));
     }
 
     private void Fail(Exception error)

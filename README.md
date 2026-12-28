@@ -129,6 +129,8 @@ binary then becomes `emulator.real`).
   open; the one it is in is marked. Other devices have none.
 - The power and volume buttons drawn on the frame are clickable; holding one holds the key.
 - Right-click: the same device commands as a menu.
+- Drop files on the device once it has booted: APKs are installed (`adb install -r`), other files are
+  copied to `/sdcard/Download`. A toast says what was done; anything that failed is listed in an alert.
 
 ## Window size
 

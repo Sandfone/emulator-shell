@@ -12,6 +12,69 @@ static partial class Adb
     public static string Executable => Path.Combine(Sdk.Root, "platform-tools", "adb.exe");
     public static bool IsInstalled => File.Exists(Executable);
 
+    /// Installs the APKs among `paths` and copies the other files to the device's Download folder, one after
+    /// another. Says what was done, for a toast, and what failed, file by file.
+    public static async Task<(string Summary, List<string> Problems)> Send(IReadOnlyList<string> paths, string serial)
+    {
+        int installed = 0, copied = 0;
+        var problems = new List<string>();
+        foreach (var path in paths)
+        {
+            try
+            {
+                if (Path.GetExtension(path).Equals(".apk", StringComparison.OrdinalIgnoreCase))
+                {
+                    await Text(["install", "-r", path], serial, TimeSpan.FromSeconds(300));
+                    installed++;
+                }
+                else
+                {
+                    await Text(["push", path, "/sdcard/Download/"], serial, TimeSpan.FromSeconds(600));
+                    copied++;
+                }
+            }
+            catch (Exception error)
+            {
+                Log.Error($"{serial}: {Path.GetFileName(path)}: {error.Message}");
+                problems.Add($"{Path.GetFileName(path)}：{SendProblem(error.Message)}");
+            }
+        }
+        var parts = new List<string>();
+        if (installed > 0) parts.Add($"已安装 {installed} 个应用");
+        if (copied > 0) parts.Add($"{copied} 个文件已存到“下载”文件夹");
+        return (parts.Count == 0 ? "没有完成" : string.Join("，", parts), problems);
+    }
+
+    private const string NoSpace = "设备存储空间不足（安装需要约为 APK 两倍大小的空间）。卸载一些应用或删掉不用的文件后再试。";
+
+    private static readonly (string Key, string Hint)[] KnownSendProblems =
+    [
+        ("not enough space", NoSpace), ("INSUFFICIENT_STORAGE", NoSpace), ("No space left", NoSpace),
+        ("NO_MATCHING_ABIS", "这个 APK 不支持设备的处理器架构。"),
+        ("UPDATE_INCOMPATIBLE", "设备上已有同一应用的另一个签名版本，先卸载它再安装。"),
+        ("VERSION_DOWNGRADE", "设备上已装有这个应用更新的版本。"),
+        ("OLDER_SDK", "这个 APK 需要更高的 Android 版本。"),
+        ("INSTALL_FAILED_TEST_ONLY", "这是只供测试的 APK（testOnly），不能这样安装。"),
+        ("INSTALL_PARSE_FAILED", "这不是有效的 APK 文件，或者文件已损坏。"),
+        ("USER_RESTRICTED", "设备拒绝了安装：请在设备上允许通过 USB 安装应用。"),
+        ("INSTALL_FAILED_ABORTED", "设备上取消了安装。"),
+    ];
+
+    /// What went wrong, from adb's error output, in a sentence: the package manager's failure code for the common
+    /// cases, else its first line without the Java stack trace that `adb install` can append.
+    public static string SendProblem(string message)
+    {
+        foreach (var (key, hint) in KnownSendProblems)
+            if (message.Contains(key, StringComparison.OrdinalIgnoreCase)) return hint;
+        var lines = message.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith("at ")).Take(3);
+        var text = string.Join("\n", lines);
+        return text.Length > 300 ? text[..300] + "…" : text;
+    }
+
+    /// What a toast says while `paths` are on their way.
+    public static string SendingMessage(IReadOnlyList<string> paths) =>
+        paths.Any(p => p.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) ? "正在安装…" : "正在传到设备…";
+
     /// Runs adb and returns what it wrote to standard output; throws with its error output when it fails or
     /// takes longer than `timeout`.
     public static async Task<byte[]> Run(IEnumerable<string> arguments, string? serial = null, TimeSpan? timeout = null,

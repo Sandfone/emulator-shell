@@ -629,25 +629,7 @@ final class PhysicalDeviceStore {
     func send(_ urls: [URL], to id: String) {
         guard let serial = device(id)?.serial else { return }
         Task {
-            var installed = 0, copied = 0
-            var failures: [String] = []
-            for url in urls {
-                do {
-                    if url.pathExtension.lowercased() == "apk" {
-                        _ = try await Adb.text(["install", "-r", url.path], serial: serial, timeout: .seconds(300))
-                        installed += 1
-                    } else {
-                        _ = try await Adb.text(["push", url.path, "/sdcard/Download/"], serial: serial, timeout: .seconds(600))
-                        copied += 1
-                    }
-                } catch {
-                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
-                }
-            }
-            var parts: [String] = []
-            if installed > 0 { parts.append("已安装 \(installed) 个应用") }
-            if copied > 0 { parts.append("\(copied) 个文件已存到“下载”文件夹") }
-            let text = parts.isEmpty ? "没有完成" : parts.joined(separator: "，")
+            let (text, failures) = await Adb.send(urls, serial: serial)
             if let session = sessions[id] { session.showToast(text, url: nil) } else { toast = Toast(text: text) }
             if !failures.isEmpty { onError?(failures.joined(separator: "\n")) }
         }

@@ -77,7 +77,7 @@ sealed partial class DeviceSession
         view.FilesDropped = paths =>
         {
             link.Store.Send(paths, link.Id);
-            ShowToast(paths.Any(p => p.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) ? "正在安装…" : "正在传到手机…", null);
+            ShowToast(Adb.SendingMessage(paths), null);
         };
     }
 

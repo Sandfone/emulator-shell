@@ -378,6 +378,8 @@ final class DeviceSession {
             }
         }
         view.contextMenuProvider = { [weak self] in self?.makeContextMenu() ?? NSMenu() }
+        // A phone's window replaces this once its stream is connected.
+        view.onDropFiles = { [weak self] urls in self?.sendFiles(urls) }
 
         self.window = window
         self.shell = shell
@@ -1514,7 +1516,7 @@ final class DeviceSession {
         view?.onDropFiles = { [weak self] urls in
             guard let physical = self?.physical else { return }
             physical.store?.send(urls, to: physical.id)
-            self?.showToast(urls.contains { $0.pathExtension.lowercased() == "apk" } ? "正在安装…" : "正在传到手机…", url: nil)
+            self?.showToast(Adb.sendingMessage(urls), url: nil)
         }
         physicalStreamChanged(stream.state)
     }
@@ -1560,6 +1562,24 @@ final class DeviceSession {
 
     func setRecording(since start: Date?) {
         chrome?.setRecording(since: start)
+    }
+
+    /// Files dropped on an emulator: APKs are installed, other files go to its Download folder.
+    private func sendFiles(_ urls: [URL]) {
+        guard state == .running, let serial else {
+            return showToast("设备启动完成后才能安装或传文件", url: nil)
+        }
+        showToast(Adb.sendingMessage(urls), url: nil)
+        let name = avd.name
+        Task { @MainActor [weak self] in
+            let (text, failures) = await Adb.send(urls, serial: serial)
+            self?.showToast(text, url: nil)
+            guard !failures.isEmpty else { return }
+            let alert = NSAlert()
+            alert.messageText = "有文件没能传到“\(name)”"
+            alert.informativeText = failures.joined(separator: "\n")
+            if let window = self?.window { alert.beginSheetModal(for: window, completionHandler: nil) } else { alert.runModal() }
+        }
     }
 
     func showToast(_ text: String, url: URL?) {

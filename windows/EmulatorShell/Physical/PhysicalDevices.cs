@@ -789,32 +789,7 @@ sealed partial class PhysicalDeviceStore
     public async void Send(IReadOnlyList<string> paths, string id)
     {
         if (Device(id)?.Serial is not { } serial) return;
-        int installed = 0, copied = 0;
-        var problems = new List<string>();
-        foreach (var path in paths)
-        {
-            try
-            {
-                if (Path.GetExtension(path).Equals(".apk", StringComparison.OrdinalIgnoreCase))
-                {
-                    await Adb.Text(["install", "-r", path], serial, TimeSpan.FromSeconds(300));
-                    installed++;
-                }
-                else
-                {
-                    await Adb.Text(["push", path, "/sdcard/Download/"], serial, TimeSpan.FromSeconds(600));
-                    copied++;
-                }
-            }
-            catch (Exception error)
-            {
-                problems.Add($"{Path.GetFileName(path)}：{error.Message}");
-            }
-        }
-        var parts = new List<string>();
-        if (installed > 0) parts.Add($"已安装 {installed} 个应用");
-        if (copied > 0) parts.Add($"{copied} 个文件已存到“下载”文件夹");
-        var text = parts.Count == 0 ? "没有完成" : string.Join("，", parts);
+        var (text, problems) = await Adb.Send(paths, serial);
         if (sessions.TryGetValue(id, out var session)) session.ShowToast(text, null);
         else Toast = new PhysicalToast(text);
         if (problems.Count > 0) Error?.Invoke(string.Join("\n", problems));

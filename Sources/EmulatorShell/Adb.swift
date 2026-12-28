@@ -69,6 +69,59 @@ enum Adb {
         try await text(["shell", command], serial: serial, timeout: timeout)
     }
 
+    /// Installs the APKs among `urls` and copies the other files to the device's Download folder, one after
+    /// another. Says what was done, for a toast, and what failed, file by file.
+    static func send(_ urls: [URL], serial: String) async -> (summary: String, failures: [String]) {
+        var installed = 0, copied = 0
+        var failures: [String] = []
+        for url in urls {
+            do {
+                if url.pathExtension.lowercased() == "apk" {
+                    _ = try await text(["install", "-r", url.path], serial: serial, timeout: .seconds(300))
+                    installed += 1
+                } else {
+                    _ = try await text(["push", url.path, "/sdcard/Download/"], serial: serial, timeout: .seconds(600))
+                    copied += 1
+                }
+            } catch {
+                Log.error("\(serial): \(url.lastPathComponent): \(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent)：\(sendProblem(error.localizedDescription))")
+            }
+        }
+        var parts: [String] = []
+        if installed > 0 { parts.append("已安装 \(installed) 个应用") }
+        if copied > 0 { parts.append("\(copied) 个文件已存到“下载”文件夹") }
+        return (parts.isEmpty ? "没有完成" : parts.joined(separator: "，"), failures)
+    }
+
+    /// What went wrong, from adb's error output, in a sentence: the package manager's failure code for the common
+    /// cases, else its first line without the Java stack trace that `adb install` can append.
+    static func sendProblem(_ message: String) -> String {
+        let known: [(String, String)] = [
+            ("not enough space", Self.noSpace), ("INSUFFICIENT_STORAGE", Self.noSpace), ("No space left", Self.noSpace),
+            ("NO_MATCHING_ABIS", "这个 APK 不支持设备的处理器架构。"),
+            ("UPDATE_INCOMPATIBLE", "设备上已有同一应用的另一个签名版本，先卸载它再安装。"),
+            ("VERSION_DOWNGRADE", "设备上已装有这个应用更新的版本。"),
+            ("OLDER_SDK", "这个 APK 需要更高的 Android 版本。"),
+            ("INSTALL_FAILED_TEST_ONLY", "这是只供测试的 APK（testOnly），不能这样安装。"),
+            ("INSTALL_PARSE_FAILED", "这不是有效的 APK 文件，或者文件已损坏。"),
+            ("USER_RESTRICTED", "设备拒绝了安装：请在设备上允许通过 USB 安装应用。"),
+            ("INSTALL_FAILED_ABORTED", "设备上取消了安装。"),
+        ]
+        if let hint = known.first(where: { message.localizedCaseInsensitiveContains($0.0) })?.1 { return hint }
+        let lines = message.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("at ") }
+        let text = lines.prefix(3).joined(separator: "\n")
+        return text.count > 300 ? String(text.prefix(300)) + "…" : text
+    }
+
+    private static let noSpace = "设备存储空间不足（安装需要约为 APK 两倍大小的空间）。卸载一些应用或删掉不用的文件后再试。"
+
+    /// What a toast says while `urls` are on their way.
+    static func sendingMessage(_ urls: [URL]) -> String {
+        urls.contains { $0.pathExtension.lowercased() == "apk" } ? "正在安装…" : "正在传到设备…"
+    }
+
     /// The device's screen as PNG, at its own resolution.
     static func screenshotPNG(serial: String) async throws -> Data {
         let data = try await run(["exec-out", "screencap", "-p"], serial: serial, timeout: .seconds(20))
