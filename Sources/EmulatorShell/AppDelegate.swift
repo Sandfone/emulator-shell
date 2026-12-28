@@ -139,8 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// On opening the manager: an SDK update replaces the forwarder with a new emulator, and a rebuilt or
-    /// moved app leaves it pointing at a stale path.
+    /// On opening the manager: an SDK update replaces the forwarder with a new emulator, and a moved app or
+    /// a newer build leaves it pointing at a stale path or running an older script.
     private func checkForwarder() {
         switch EmulatorForwarder.state {
         case .replacedBySdkUpdate where UserDefaults.standard.bool(forKey: Self.forwarderWantedKey):
@@ -154,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             } else {
                 UserDefaults.standard.set(false, forKey: Self.forwarderWantedKey)
             }
-        case let .installed(path) where path != EmulatorForwarder.appPath:
+        case .installed where EmulatorForwarder.isOutdated:
             perform("更新转发脚本") { try EmulatorForwarder.install() }
         default:
             break

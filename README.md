@@ -121,13 +121,15 @@ with a forwarder script and keeps the original beside it as `emulator.real`:
   (`-netdelay`, `-no-snapshot-load`, `-wipe-data`, …) go to the emulator.
 - Everything else runs `emulator.real` unchanged: `-list-avds`, `-version`, `-accel-check`, headless
   `-no-window` runs such as Gradle Managed Devices, and the emulators this app starts itself (they carry
-  `EMULATOR_SHELL_PASSTHROUGH=1`).
+  `EMULATOR_SHELL_PASSTHROUGH=1`). A headless device run that does not choose its audio gets `-audio none`
+  in front of its arguments, which keeps it clear of the CoreAudio deadlock described under [Sound](#sound).
 - Calls are logged to `~/Library/Logs/EmulatorShell-forwarder.log`.
 
 In Android Studio also turn off Settings › Tools › Emulator › "Launch in the Running Devices tool
 window". Turning the menu item off moves `emulator.real` back. An SDK update that installs a new
 emulator replaces the forwarder; the manager notices on opening and offers to install it again (the new
-binary then becomes `emulator.real`).
+binary then becomes `emulator.real`). A forwarder written by another build of the app (moved, or an older
+script) is rewritten on opening the manager.
 
 **Emulator Shell › 安装命令行工具 emulator-shell** links `emulator-shell` into `/opt/homebrew/bin`
 (or `/usr/local/bin`, `~/.local/bin`): `emulator-shell <avd> [emulator arguments]` opens a device,
@@ -361,7 +363,7 @@ The emulator starts with `-audio none` and this app plays the device's sound: `s
 plays them with at most 100 ms queued (about 30 ms usually). The engine runs only while there is
 something to hear and stops after 2 s of silence, so a quiet device does not keep the Mac awake.
 
-The emulator's own CoreAudio output (emulator 37.2.12) can deadlock: a vCPU thread that starts a stream
+The emulator's own CoreAudio output (emulator 37.2.12 and 37.2.13) can deadlock: a vCPU thread that starts a stream
 (`virtio_snd` → `AUD_set_active_out` → `AudioDeviceStart`) holds qemu's global lock and the backend's
 voice lock while it waits for CoreAudio's playback thread, which is itself waiting for that voice lock
 in `ca_out_device_wconv_ioproc`. The main loop and every vCPU stop, and after 15 s the emulator's hang

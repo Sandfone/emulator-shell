@@ -56,10 +56,10 @@ SwiftPM 通过 clang 并以 `--sysroot` 链接，而 clang 不会从中读取 SD
 Android Studio、Flutter 和 `android` CLI 都运行 SDK 中的 `emulator/emulator`，且没有改用其他程序的设置。**Emulator Shell › 让 Android Studio 等工具使用 Emulator Shell** 会把该文件替换为一个转发脚本，并把原文件保留在旁边，名为 `emulator.real`：
 
 - 启动设备（`-avd X` 或 `@X`）时，在同一进程中运行 `EmulatorShell X <other arguments>`，这样监视模拟器进程的启动方（Studio 就是如此）会在设备窗口关闭时看到进程结束。本 App 自己设置的参数（`-no-window`、`-grpc`、`-gpu`）以及 Studio 工具窗口相关的参数（`-qt-hide-window`、`-grpc-use-token`、`-idle-grpc-timeout`）会被去掉；其余参数（`-netdelay`、`-no-snapshot-load`、`-wipe-data`……）传给模拟器。
-- 其他调用都原样交给 `emulator.real`：`-list-avds`、`-version`、`-accel-check`、Gradle Managed Devices 之类的 `-no-window` 无窗口运行，以及本 App 自己启动的模拟器（它们带有 `EMULATOR_SHELL_PASSTHROUGH=1`）。
+- 其他调用都原样交给 `emulator.real`：`-list-avds`、`-version`、`-accel-check`、Gradle Managed Devices 之类的 `-no-window` 无窗口运行，以及本 App 自己启动的模拟器（它们带有 `EMULATOR_SHELL_PASSTHROUGH=1`）。无窗口运行设备时若没有指定音频，会在参数前加上 `-audio none`，以避开[声音](#声音)一节所述的 CoreAudio 死锁。
 - 调用记录在 `~/Library/Logs/EmulatorShell-forwarder.log`。
 
-在 Android Studio 中还要关闭 Settings › Tools › Emulator › "Launch in the Running Devices tool window"。关闭该菜单项会把 `emulator.real` 移回原处。SDK 更新安装新版 emulator 时会覆盖转发器；管理器打开时会发现这一点并提示重新安装（届时新的二进制会成为 `emulator.real`）。
+在 Android Studio 中还要关闭 Settings › Tools › Emulator › "Launch in the Running Devices tool window"。关闭该菜单项会把 `emulator.real` 移回原处。SDK 更新安装新版 emulator 时会覆盖转发器；管理器打开时会发现这一点并提示重新安装（届时新的二进制会成为 `emulator.real`）。由另一个构建的 App 写入的转发器（App 移动过，或脚本较旧）会在打开管理器时重写。
 
 **Emulator Shell › 安装命令行工具 emulator-shell** 会把 `emulator-shell` 链接到 `/opt/homebrew/bin`（或 `/usr/local/bin`、`~/.local/bin`）：`emulator-shell <avd> [emulator arguments]` 打开设备，单独运行 `emulator-shell` 打开管理器。
 
@@ -166,7 +166,7 @@ Android 自身的展开动画（屏幕从铰链处亮起、图标从中间向外
 
 模拟器以 `-audio none` 启动，由本 App 播放设备的声音：`streamAudio` 以约 10 ms 一包的方式送来 48 kHz 16 位立体声（包括静音包），由 `AVAudioPlayerNode` 播放，队列最多 100 ms（通常约 30 ms）。音频引擎只在有声音可听时运行，静音 2 秒后停止，因此安静的设备不会让 Mac 保持唤醒。
 
-模拟器自带的 CoreAudio 输出（emulator 37.2.12）可能死锁：启动音频流的 vCPU 线程（`virtio_snd` → `AUD_set_active_out` → `AudioDeviceStart`）持有 qemu 的全局锁和后端的 voice 锁，同时等待 CoreAudio 的播放线程，而后者正在 `ca_out_device_wconv_ioproc` 中等待那把 voice 锁。主循环和所有 vCPU 都会停住，15 秒后模拟器的卡死检测器会杀掉进程。使用 `-audio none` 时，模拟器中没有 CoreAudio 线程参与。用模拟器自带音频保存的快照可以正常加载。
+模拟器自带的 CoreAudio 输出（emulator 37.2.12 和 37.2.13）可能死锁：启动音频流的 vCPU 线程（`virtio_snd` → `AUD_set_active_out` → `AudioDeviceStart`）持有 qemu 的全局锁和后端的 voice 锁，同时等待 CoreAudio 的播放线程，而后者正在 `ca_out_device_wconv_ioproc` 中等待那把 voice 锁。主循环和所有 vCPU 都会停住，15 秒后模拟器的卡死检测器会杀掉进程。使用 `-audio none` 时，模拟器中没有 CoreAudio 线程参与。用模拟器自带音频保存的快照可以正常加载。
 
 从 Android Studio 或命令行传入的参数如果已经指定了音频（`-audio …`、`-no-audio`），则予以保留，此时本 App 不播放任何声音。
 

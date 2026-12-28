@@ -3,7 +3,7 @@ import Foundation
 /// Makes Android Studio, Flutter and the `android` CLI open devices in this app. They all run the SDK's
 /// `emulator/emulator`, with no setting for another program, so that file is replaced by a small script:
 /// device launches go to this app, everything else (`-list-avds`, `-version`, headless `-no-window` runs
-/// such as Gradle Managed Devices) to the original, kept beside it as `emulator.real`.
+/// such as Gradle Managed Devices, given `-audio none`) to the original, kept beside it as `emulator.real`.
 enum EmulatorForwarder {
     enum State: Equatable {
         case notInstalled
@@ -37,6 +37,13 @@ enum EmulatorForwarder {
         let path = script.split(separator: "\n").first { $0.hasPrefix("app=") }
             .map { String($0.dropFirst("app=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
         return .installed(appPath: path ?? "")
+    }
+
+    /// Whether the installed forwarder differs from the one this build writes: another app path, or an
+    /// older script.
+    static var isOutdated: Bool {
+        guard case .installed = state else { return false }
+        return (try? String(contentsOf: launcher, encoding: .utf8)) != script
     }
 
     static func install() throws {
@@ -74,6 +81,19 @@ enum EmulatorForwarder {
         real="${0:A:h}/emulator.real"
         print -r -- "$(date '+%F %T') $*" >> ~/Library/Logs/EmulatorShell-forwarder.log 2>/dev/null
         [[ -n $\(passThroughVariable) || ! -x $app ]] && exec "$real" "$@"
+        # Headless runs stay with the original emulator. A device among them gets -audio none unless it chose
+        # its audio: the emulator's own CoreAudio output can deadlock, and its hang detector then kills it.
+        headless=0 device=0 audio=0
+        for arg in "$@"; do
+          case $arg in
+            -qemu) break ;;
+            -no-window) headless=1 ;;
+            -avd|@*) device=1 ;;
+            -audio|-no-audio|-noaudio) audio=1 ;;
+          esac
+        done
+        (( headless && device && !audio )) && exec "$real" -audio none "$@"
+        (( headless )) && exec "$real" "$@"
         avd=""
         rest=()
         args=("$@")
@@ -81,7 +101,7 @@ enum EmulatorForwarder {
           case $args[i] in
             -avd) avd=$args[i+1]; (( i++ )) ;;
             @*) avd=${args[i]#@} ;;
-            -no-window|-list-avds|-version|-help*|-accel-check|-snapshot-list|-check-snapshot-loadable|-read-only) exec "$real" "$@" ;;
+            -list-avds|-version|-help*|-accel-check|-snapshot-list|-check-snapshot-loadable|-read-only) exec "$real" "$@" ;;
             *) rest+=("$args[i]") ;;
           esac
         done
