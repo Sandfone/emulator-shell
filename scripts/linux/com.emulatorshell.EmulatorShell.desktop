@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Emulator Shell
+Comment=Android emulators on this and other computers
+Comment[zh_CN]=使用这台和其他电脑上的 Android 模拟器
+Exec=emulator-shell
+Icon=com.emulatorshell.EmulatorShell
+Categories=Development;
+Keywords=Android;AVD;adb;emulator;模拟器;安卓;
+StartupNotify=true

@@ -1,0 +1,214 @@
+// What one Emulator Shell asks of another. Every copy of the app is both ends: it serves this on the network while
+// sharing is on, and calls it on the ones it finds. The macOS, Linux and Windows apps are built from this one file.
+//
+// Transport: gRPC over TLS 1.3 with a self-signed certificate on both sides. A peer is its certificate: its id is
+// the SHA-256 of the certificate's DER encoding, in lowercase hex. Neither side checks names or issuers. A server
+// answers `Hello` and `Pair` for anyone and everything else only for certificates it has paired with, others getting
+// PERMISSION_DENIED; a client calls the rest only on a server whose certificate it has paired with.
+//
+// Discovery: DNS-SD, service type `_emulator-shell._tcp`, with TXT keys `id` (the peer id) and `v` (the protocol
+// version, 1). The TXT record is a hint for the list; only the certificate says who a peer is.
+syntax = "proto3";
+
+package emulatorshell.peer.v1;
+
+service Peer {
+  rpc Hello(HelloRequest) returns (HelloReply);
+
+  // Client: commitment. Server: nonce. Client: nonce. Both then show the same six digits, and the server's user
+  // allows or refuses. The server ends with `result`. See `PairRequest`.
+  rpc Pair(stream PairRequest) returns (stream PairReply);
+
+  // The state now, then again whenever it changes, and at least every 15 s.
+  rpc Watch(WatchRequest) returns (stream HostState);
+
+  // What a new emulator can be made of.
+  rpc GetCatalog(CatalogRequest) returns (Catalog);
+
+  rpc CreateAvd(AvdForm) returns (AvdReply);
+  rpc EditAvd(EditAvdRequest) returns (AvdReply);
+  rpc DeleteAvd(AvdRequest) returns (Done);
+  rpc WipeAvd(AvdRequest) returns (Done);
+
+  // Return once the request is accepted; `Watch` tells how it goes.
+  rpc StartAvd(StartAvdRequest) returns (Done);
+  rpc StopAvd(AvdRequest) returns (Done);
+  rpc DownloadImage(DownloadImageRequest) returns (Done);
+
+  // One TCP connection to a running emulator's adb port. The first request names the emulator, the rest carry bytes.
+  // An emulator trusts only the adb key of the computer that started it. The server sees the client's key go by as
+  // adb offers it (an AUTH packet of type 3), and answers the emulator's "Allow USB debugging?" for that key alone.
+  rpc OpenAdb(stream TunnelData) returns (stream TunnelData);
+}
+
+message HelloRequest {
+  string name = 1;
+}
+
+message HelloReply {
+  // The computer's name, for showing.
+  string name = 1;
+  Platform platform = 2;
+  string app_version = 3;
+  uint32 protocol = 4;
+  // Whether the caller's certificate is one this peer has paired with.
+  bool paired = 5;
+}
+
+enum Platform {
+  PLATFORM_UNSPECIFIED = 0;
+  PLATFORM_MACOS = 1;
+  PLATFORM_LINUX = 2;
+  PLATFORM_WINDOWS = 3;
+}
+
+// The digits: with C and S the two certificates' SHA-256 (32 bytes each) and Nc and Ns the nonces (32 random bytes),
+//   commitment = SHA-256("emulator-shell pair commit v1" || Nc)
+//   digits     = SHA-256("emulator-shell pair code v1" || C || S || Nc || Ns), its first 8 bytes as a big-endian
+//                number modulo 1 000 000, padded with zeros to six digits.
+// Someone in between has a certificate of their own, so the two sides show different digits; the commitment keeps
+// them from trying nonces until the digits match.
+message PairRequest {
+  oneof step {
+    Commitment commitment = 1;
+    bytes nonce = 2;
+  }
+  message Commitment {
+    bytes hash = 1;
+    // The name the server's user is asked about.
+    string name = 2;
+    Platform platform = 3;
+  }
+}
+
+message PairReply {
+  oneof step {
+    bytes nonce = 1;
+    PairResult result = 2;
+  }
+}
+
+enum PairResult {
+  PAIR_RESULT_UNSPECIFIED = 0;
+  PAIR_RESULT_ALLOWED = 1;
+  PAIR_RESULT_REFUSED = 2;
+  // Nobody answered in time.
+  PAIR_RESULT_TIMED_OUT = 3;
+  // Another computer is being asked about.
+  PAIR_RESULT_BUSY = 4;
+}
+
+message WatchRequest {}
+
+message HostState {
+  repeated Avd avds = 1;
+  // Why no emulator can start here, in words for the user; empty if they can.
+  string problem = 2;
+  repeated Download downloads = 3;
+  uint32 cpu_count = 4;
+  uint64 memory_bytes = 5;
+  uint64 free_disk_bytes = 6;
+}
+
+message Avd {
+  string id = 1;
+  string name = 2;
+  AvdForm form = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  uint32 density = 6;
+  string api = 7;
+  string abi = 8;
+  // phone, fold, tablet, wear, tv, auto or desktop.
+  string category = 9;
+  uint64 size_bytes = 10;
+  AvdState state = 11;
+  // It was started by another program there, such as Android Studio.
+  bool external = 12;
+  // Why its last start failed, until the next one.
+  string failure = 13;
+}
+
+enum AvdState {
+  AVD_STATE_UNSPECIFIED = 0;
+  AVD_STATE_STOPPED = 1;
+  AVD_STATE_BOOTING = 2;
+  AVD_STATE_RUNNING = 3;
+  AVD_STATE_STOPPING = 4;
+}
+
+message AvdForm {
+  string name = 1;
+  string device_type_id = 2;
+  // A `SystemImage.package`.
+  string image = 3;
+  uint32 ram_mb = 4;
+  uint32 data_gb = 5;
+  uint32 sd_mb = 6;
+  bool host_gpu = 7;
+  bool cold_boot = 8;
+  string camera_back = 9;
+  string camera_front = 10;
+  bool landscape = 11;
+}
+
+message AvdRequest {
+  string id = 1;
+}
+
+message EditAvdRequest {
+  string id = 1;
+  AvdForm form = 2;
+}
+
+message AvdReply {
+  string id = 1;
+}
+
+message StartAvdRequest {
+  string id = 1;
+  bool cold_boot = 2;
+}
+
+message Done {}
+
+message CatalogRequest {
+  // Asks Google for the list of images again, which takes a while.
+  bool refresh = 1;
+}
+
+message Catalog {
+  repeated DeviceType device_types = 1;
+  repeated SystemImage images = 2;
+}
+
+message DeviceType {
+  string id = 1;
+  string name = 2;
+  string oem = 3;
+  string category = 4;
+}
+
+message SystemImage {
+  // As sdkmanager names it: `system-images;android-35;google_apis_playstore;x86_64`.
+  string package = 1;
+  string description = 2;
+  bool installed = 3;
+}
+
+message DownloadImageRequest {
+  string package = 1;
+}
+
+message Download {
+  string package = 1;
+  // 0 to 1.
+  double progress = 2;
+  string failure = 3;
+}
+
+message TunnelData {
+  // Only in the first request.
+  string avd = 1;
+  bytes data = 2;
+}

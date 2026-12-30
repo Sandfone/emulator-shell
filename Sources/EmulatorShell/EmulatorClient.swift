@@ -79,13 +79,12 @@ final class EmulatorClient: Sendable {
         throw ShellError("emulator did not open its gRPC port \(port) within \(timeout)")
     }
 
-    /// Whether a TCP connection to `port` on this Mac is accepted.
+    /// Whether a TCP connection to `port` on this computer is accepted.
     private static func isListening(port: Int) -> Bool {
-        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        let descriptor = socket(AF_INET, streamSocket, 0)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
         var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = in_port_t(port).bigEndian
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
@@ -110,6 +109,7 @@ final class EmulatorClient: Sendable {
         throw ShellError("emulator gRPC endpoint did not answer within \(timeout)")
     }
 
+    #if os(macOS)
     /// Streams display frames scaled to `width`×`height` pixels until cancelled. With `shared`, the emulator
     /// writes pixels into that region and each message only announces a new frame; otherwise pixels ride in the message.
     func streamScreen(
@@ -160,6 +160,7 @@ final class EmulatorClient: Sendable {
             }
         }
     }
+    #endif
 
     func sendTouch(x: Int, y: Int, pressed: Bool) async {
         var touch = Android_Emulation_Control_Touch()
@@ -399,7 +400,8 @@ enum Log {
     /// Errors also go to `~/Library/Logs/EmulatorShell.log` (beside the forwarder's log, and shown by Console):
     /// the app usually runs without anyone reading its output. Past 1 MB it starts over, the previous file kept
     /// as `EmulatorShell.old.log`.
-    static let fileURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/EmulatorShell.log")
+    static let fileURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(HostPlatform.logFile)
     private static let fileLock = NSLock()
     nonisolated(unsafe) private static let fileDateFormatter: DateFormatter = {
         let formatter = DateFormatter()

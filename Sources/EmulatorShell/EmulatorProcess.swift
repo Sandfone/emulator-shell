@@ -22,6 +22,33 @@ final class EmulatorProcess: @unchecked Sendable {
         self.extraArguments = extraArguments
     }
 
+    static func gpuMode(for avd: Avd) -> String {
+        #if os(Linux)
+        // Without an X display (XWayland's counts) the emulator hangs at "Could not start renderer".
+        if (ProcessInfo.processInfo.environment["DISPLAY"] ?? "").isEmpty { return "swiftshader_indirect" }
+        #endif
+        let software = ["swiftshader_indirect", "swiftshader", "swangle", "swangle_indirect", "lavapipe"]
+        return software.contains(avd.config["hw.gpu.mode"] ?? "") ? "swiftshader_indirect" : "host"
+    }
+
+    static func log(of avdId: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("emulator-shell-\(avdId).log")
+    }
+
+    /// Why the emulator gave up, from its log: the last line it marked fatal or an error, else the last one
+    /// that is not its own running commentary (QEMU's complaints come unmarked), else its last line.
+    static func failure(inLog file: URL) -> String {
+        let lines = ((try? String(contentsOf: file, encoding: .utf8)) ?? "")
+            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let chatter = ["INFO", "WARNING", "DEBUG", "VERBOSE"]
+        let line = lines.last { $0.hasPrefix("FATAL") || $0.hasPrefix("ERROR") }
+            ?? lines.last { line in !chatter.contains { line.hasPrefix($0) } }
+            ?? lines.last
+        // "FATAL        | message" → "message"
+        let message = line.map { $0.split(separator: "|", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? $0 }
+        return message.map { "模拟器启动后就退出了：\($0)" } ?? "模拟器启动后就退出了。"
+    }
+
     func start(logFile: URL) throws {
         let emulator = Sdk.emulatorExecutable
         guard FileManager.default.isExecutableFile(atPath: emulator.path) else {

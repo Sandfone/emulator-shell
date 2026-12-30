@@ -1,0 +1,4 @@
+[EmulatorShell]
+title=Emulator Shell
+description=Lets paired computers use this computer's Android emulators
+ports=47613/tcp

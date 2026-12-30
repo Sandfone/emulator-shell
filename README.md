@@ -501,11 +501,105 @@ the window shows it above the device.
 `EMULATOR_SHELL_MIRROR_EMULATORS=1` lists running emulators among the physical devices too (scrcpy works
 with them), for trying all this without a phone.
 
+## Other computers
+
+Every Emulator Shell can use the emulators of other computers and lend out its own. Click **其他电脑** (Other
+computers) in the toolbar: on the computer to be used, turn on “允许其他电脑使用这台电脑的模拟器” (let other computers use this
+one's emulators; off by default); the other one then lists it under nearby computers, and **配对** pairs them. If
+it is not found, enter its IP address. A paired computer gets a section in the sidebar, where its emulators can
+be created, edited, wiped, deleted, started and stopped, and system images downloaded to it.
+
+- While pairing, both show the same six digits, and the user of the computer to be used allows it. Pairing is
+  mutual: each may use what the other shares. Unpairing on one side makes that side refuse the other.
+- The connection is TLS with certificates verified both ways, on TCP port 47613 (another one if it is taken),
+  which a firewall has to let through. Each computer makes its own certificate on first use, in
+  `~/Library/Application Support/EmulatorShell/peer`, and is known by its SHA-256. Unpaired computers can only
+  say hello and ask to pair. The protocol is `Sources/EmulatorShell/PeerProtos/peer.proto`; computers are found
+  with DNS-SD (`_emulator-shell._tcp`).
+- An emulator started by another computer has no window and no sound output where it runs. The manager there
+  shows it as started by another program, its window can be opened at any time, and it keeps running after the
+  app quits.
+- An emulator's adb port is not opened to the network but forwarded over that connection to a local port from
+  15555 on. There it is an ordinary adb device: Android Studio, `adb install` and debuggers use it directly, it
+  is mirrored like a [physical device](#physical-devices), and its sound is taken from the playing apps
+  (`audio_source=playback`, Android 13+).
+- An emulator trusts only the adb key of the computer that started it. That computer recognises the other one's
+  key as it passes through the connection, and answers the emulator's “Allow USB debugging?” for that key alone.
+  If its adb server was started with `sudo`, it is not trusted itself, and debugging has to be allowed in the
+  emulator's window.
+
+The picture is H.264 sent over the network. It is smoothest with both computers wired; on Wi-Fi, the Mac's
+AirDrop and Handoff can cause stutter.
+
+### Linux hosts over SSH
+
+A Linux computer without Emulator Shell can be used over SSH: in **其他电脑**, **通过 SSH 添加 Linux 主机…** takes an
+SSH address (`user@host`, or a name from `~/.ssh/config`), and the host gets a section of its own in the sidebar with its AVDs.
+The host needs the Android SDK, access to `/dev/kvm`, a desktop session that is logged in (the emulator needs its
+display to use the GPU) and SSH login with a key; its page shows what is missing and the command that fixes it.
+Nothing is installed on it.
+
+- One `ssh` master connection per host carries everything (`RemoteShell.swift`): scripts run through it every
+  few seconds to list the AVDs and what is running (`RemoteScripts.swift`), and each running emulator's adb port
+  is forwarded to a port of this Mac from 15555 on. A lost connection is made again by itself, and mirroring
+  with it; after a refused login or a changed host key it waits for 重新连接.
+- 启动 runs the emulator without a window (`-no-window -gpu host -audio none -no-snapshot`), detached from the
+  connection, so it keeps running when the app quits. Its log is `~/.cache/emulator-shell/<avd>.log` on the host.
+- A running one is an adb device like any other here (`127.0.0.1:15555`): Android Studio, `adb install` and the
+  debugger use it as such, and the app mirrors it the way it does a [physical device](#physical-devices). Its
+  sound is taken from the apps playing it (`audio_source=playback`, Android 13+), as an emulator's output is
+  silent with `-audio none`; an app may refuse that.
+- An emulator trusts only the host that started it, so the first time it asks whether to allow this Mac. The app
+  reads that prompt through the host's own adb, shows the key's fingerprint and answers it once you click 允许.
+- Every emulator reports the same kind of serial number (`EMULATOR37X3X10X0`), so remote ones are told apart by
+  host and AVD instead.
+
 ## Not done yet
 
 - No scroll wheel or multi-touch on emulators (physical devices have both).
 - A foldable shows only the open or the closed display, not both at once (Pixel Fold's rear display
   mode), and the half-open posture is drawn as open.
+
+## Linux
+
+The Linux app is in the same Swift package as the Mac's: the protocol between computers, pairing, AVDs and adb are the
+same code, and the windows are written anew with GTK 4 and libadwaita, in `Sources/EmulatorShell/Linux`. So far
+it manages the emulators of this and of other computers, finds and pairs with them, connects adb, and shows and controls
+them in windows. It has no sound, editing, wiping, physical devices or SDK installer yet. Tested on Ubuntu 26.04 (x86_64).
+
+To install it, download `EmulatorShell-<version>-amd64.deb`, run this in its folder, and open Emulator Shell from the
+list of apps. `sudo apt remove emulator-shell` removes it and leaves the emulators and settings.
+
+```bash
+sudo apt install ./EmulatorShell-*-amd64.deb
+```
+
+To run it from the source:
+
+```bash
+sudo apt install swiftlang libgtk-4-dev libadwaita-1-dev
+```
+
+```bash
+swift run EmulatorShell
+```
+
+- Some versions in `Package.resolved` need Swift 6.2. With the 6.1 that Ubuntu has, first copy
+  `scripts/linux/Package.resolved` over it (and do not commit that).
+- `scripts/make-deb.sh` builds the installer on Ubuntu: `dist/EmulatorShell-<version>-<arch>.deb`, with the version
+  1.0.<number of commits> as on the other systems, or the one given. Swift's libraries are linked into the program, so
+  the computer it is installed on needs no Swift; GTK and GStreamer are the system's, which apt brings along. It installs
+  on the Ubuntu release it was built on and later ones.
+- For other computers to connect, the firewall has to let TCP 47613 in: `sudo ufw allow 47613/tcp`, or
+  `sudo ufw allow EmulatorShell` with the package installed. The package leaves the firewall as it is.
+- Other computers are found through the system's Avahi service.
+- Emulators here and on other computers are mirrored through scrcpy. The mouse is the finger, its right button goes back,
+  the middle one home, and dragging with Ctrl held pinches. The keyboard types, and Ctrl+V pastes the computer's
+  clipboard. An APK dropped on the window is installed, any other file goes to Downloads. Closing the window leaves the
+  emulator running.
+- Video is decoded by the system's GStreamer, loaded as the app runs. Desktop Ubuntu usually has it; otherwise
+  `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav`.
+- Without an X display (XWayland's counts) emulators are rendered in software, as they hang at start with the GPU.
 
 ## Windows
 

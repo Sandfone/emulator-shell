@@ -214,10 +214,60 @@ Android 自身的展开动画（屏幕从铰链处亮起、图标从中间向外
 
 `EMULATOR_SHELL_MIRROR_EMULATORS=1` 会把运行中的模拟器也列在物理设备中（scrcpy 支持模拟器），便于在没有手机时试用这些功能。
 
+## 其他电脑
+
+每个 Emulator Shell 既能使用别的电脑上的模拟器，也能把自己的模拟器给别的电脑用。点工具栏的 **其他电脑**：在要被使用的电脑上打开“允许其他电脑使用这台电脑的模拟器”（默认关闭），另一台就会在“附近的电脑”里看到它，点 **配对** 即可；找不到时可以直接输入 IP 地址。配对后侧边栏多出那台电脑的分组，可以在它上面新建、编辑、擦除、删除、启动和停止模拟器，也可以让它下载系统镜像。
+
+- 配对时两台电脑显示同一组六位数字，由被使用的那台点“允许”。配对是双向的：双方都能使用对方共享的模拟器。在任何一边“取消配对”，那一边就不再接受对方。
+- 连接是双向验证证书的 TLS，走 TCP 47613 端口（被占用时换一个）；防火墙需要放行它。每台电脑第一次使用时生成自己的证书，放在 `~/Library/Application Support/EmulatorShell/peer`，用它的 SHA-256 作为身份。没有配对的电脑只能打招呼和请求配对。协议见 `Sources/EmulatorShell/PeerProtos/peer.proto`，发现用 DNS-SD（`_emulator-shell._tcp`）。
+- 别人启动的模拟器在这台电脑上没有窗口、没有声音输出，在自己的管理器里则显示为由其他程序启动，可以随时打开窗口；退出 App 后它继续运行。
+- 模拟器的 adb 端口不对局域网开放，而是经上述连接转发到使用方从 15555 起的本地端口。它在那里就是一台普通的 adb 设备：Android Studio、`adb install` 和调试器都可以直接用，投屏方式与[物理设备](#物理设备)相同，声音取自正在播放的 App（`audio_source=playback`，Android 13+）。
+- 模拟器只信任启动它的电脑的 adb 密钥。使用方的密钥经过连接时，运行模拟器的电脑会认出它，并在模拟器弹出“允许 USB 调试”时只为这一把密钥点允许。如果那台电脑的 adb 服务是用 `sudo` 启动的，它自己也不被信任，就要在模拟器的窗口里手动允许。
+
+画面是经网络传输的 H.264。两边都接网线最流畅；用 Wi-Fi 时，Mac 的隔空投送和接力可能造成卡顿。
+
+### Linux 主机（SSH）
+
+还没有 Emulator Shell 的 Linux 电脑也能用 SSH 连接：在 **其他电脑** 里点 **通过 SSH 添加 Linux 主机…**，填 SSH 地址（`user@host`，或 `~/.ssh/config` 里的名称），侧边栏就会多出这台主机的分组，列出它的 AVD。主机需要有 Android SDK、`/dev/kvm` 的访问权限、已登录的桌面（模拟器要借它的显示环境才能用显卡），并且能用密钥 SSH 登录；缺什么，主机页面会给出说明和修复命令。不会在主机上安装任何东西。
+
+- 每台主机只用一条 `ssh` 主连接（`RemoteShell.swift`）：每隔几秒通过它运行脚本，列出 AVD 和正在运行的模拟器（`RemoteScripts.swift`）；每台运行中的模拟器的 adb 端口转发到这台 Mac 从 15555 起的端口。连接断开后会自动重连，投屏也随之恢复；登录被拒绝或主机密钥变了时不自动重试，等你点“重新连接”。
+- “启动”以无窗口方式运行模拟器（`-no-window -gpu host -audio none -no-snapshot`），并与连接脱离，所以退出 App 后它继续运行。日志在主机的 `~/.cache/emulator-shell/<avd>.log`。
+- 运行中的模拟器在本机就是一台普通的 adb 设备（`127.0.0.1:15555`）：Android Studio、`adb install` 和调试器都可以直接用它，投屏方式与[物理设备](#物理设备)相同。声音取自正在播放的 App（`audio_source=playback`，Android 13+），因为在 `-audio none` 下模拟器的输出是静音的；App 可以拒绝被录音。
+- 模拟器只信任启动它的主机，所以第一次会询问是否允许这台 Mac。App 通过主机自己的 adb 读取这个提示，显示密钥指纹，你点“允许”后替你确认。
+- 所有模拟器报告的序列号都是同一类（`EMULATOR37X3X10X0`），所以远程模拟器按主机和 AVD 区分。
+
 ## 尚未完成
 
 - 模拟器不支持滚轮和多点触控（物理设备两者都支持）。
 - 折叠屏同一时间只显示展开或合上时的屏幕，不能同时显示两块（Pixel Fold 的后屏模式），半开姿态按展开绘制。
+
+## Linux
+
+Linux 版与 macOS 版在同一个 Swift 包里：互联协议、配对、AVD、adb 是同一份代码，界面用 GTK 4 和 libadwaita 重写，在 `Sources/EmulatorShell/Linux`。目前能管理本机和其他电脑上的模拟器、互相发现和配对、自动连接 adb，并在窗口里显示和操作它们；还没有声音、编辑和擦除、物理设备、SDK 安装。在 Ubuntu 26.04（x86_64）上测试过。
+
+安装：下载 `EmulatorShell-<version>-amd64.deb`，在它所在的文件夹运行下面这行，之后从应用列表打开 Emulator Shell。卸载用 `sudo apt remove emulator-shell`，模拟器和设置都会保留。
+
+```bash
+sudo apt install ./EmulatorShell-*-amd64.deb
+```
+
+从源码运行：
+
+```bash
+sudo apt install swiftlang libgtk-4-dev libadwaita-1-dev
+```
+
+```bash
+swift run EmulatorShell
+```
+
+- `Package.resolved` 里有几个依赖的版本需要 Swift 6.2；在 Ubuntu 自带的 6.1 上先用 `scripts/linux/Package.resolved` 覆盖它（不要提交这个改动）。
+- `scripts/make-deb.sh` 在 Ubuntu 上构建安装包 `dist/EmulatorShell-<version>-<arch>.deb`，版本号与其他系统一样为 1.0.<提交数>，也可以作为参数给出。Swift 的库链接进程序里，所以安装的电脑不需要 Swift；GTK 和 GStreamer 用系统的，由 apt 一起装上。安装包只能装在构建它的那一版或更新的 Ubuntu 上。
+- 要让其他电脑连进来，防火墙需放行 TCP 47613：`sudo ufw allow 47613/tcp`，装了安装包也可以写 `sudo ufw allow EmulatorShell`。安装包不会自己改防火墙。
+- 找其他电脑靠系统的 Avahi 服务。
+- 本机和其他电脑的模拟器都经 scrcpy 投屏：鼠标是手指，右键返回，中键回主屏幕，按住 Ctrl 拖动是双指缩放；键盘直接输入，Ctrl+V 把电脑的剪贴板粘贴到设备。把 APK 拖进窗口会安装，其他文件存到“下载”。关闭窗口不会停止模拟器。
+- 视频由系统的 GStreamer 解码，程序运行时才加载；桌面版 Ubuntu 通常已有，没有时：`sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav`。
+- 没有 X 显示（XWayland 也算）时，模拟器改用软件渲染，因为用 GPU 会卡在启动。
 
 ## Windows
 

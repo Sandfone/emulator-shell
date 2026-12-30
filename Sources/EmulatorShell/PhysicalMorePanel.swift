@@ -9,16 +9,16 @@ final class PhysicalControls {
     let id: String
     let name: String
     let info: DeviceInfo
-    let isWireless: Bool
+    let link: String
     /// Whether the device's sound reaches the Mac now.
     var audioAvailable: Bool
     @ObservationIgnored private weak var store: PhysicalDeviceStore?
 
-    init(id: String, name: String, info: DeviceInfo, isWireless: Bool, store: PhysicalDeviceStore) {
+    init(id: String, name: String, info: DeviceInfo, link: String, store: PhysicalDeviceStore) {
         self.id = id
         self.name = name
         self.info = info
-        self.isWireless = isWireless
+        self.link = link
         self.store = store
         audioAvailable = store.audioDevices.contains(id)
     }
@@ -119,7 +119,7 @@ struct PhysicalMorePanel: View {
             Divider()
             VStack(alignment: .leading, spacing: 3) {
                 Text("把 APK 拖到设备上即安装，其他文件存到手机的“下载”文件夹。⌥ 拖动是双指缩放。")
-                Text("\(controls.isWireless ? "Wi-Fi" : "USB") · Android \(controls.info.androidVersion) · H.264 硬件解码")
+                Text("\(controls.link) · Android \(controls.info.androidVersion) · H.264 硬件解码")
                 if controls.isRecording {
                     Text("录屏中改画质或声音会让画面断开一下，录屏继续。")
                 }

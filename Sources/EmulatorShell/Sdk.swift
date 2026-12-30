@@ -17,7 +17,11 @@ enum Sdk {
 
     /// Where Android Studio and this app's installer put the SDK.
     static var defaultRoot: URL {
+        #if os(macOS)
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Android/sdk")
+        #else
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Android/Sdk")
+        #endif
     }
 
     private static let lock = NSLock()
@@ -86,7 +90,12 @@ enum Sdk {
 
     /// Each running emulator writes `pid_<pid>.ini` here with its AVD, adb and gRPC ports.
     static var runningEmulatorsDirectory: URL {
+        #if os(macOS)
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/TemporaryItems/avd/running")
+        #else
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"] ?? "/run/user/\(getuid())")
+            .appendingPathComponent("avd/running")
+        #endif
     }
 
     /// The real emulator launcher. With the forwarder installed (`EmulatorForwarder`) the SDK's `emulator`

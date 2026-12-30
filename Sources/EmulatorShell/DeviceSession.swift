@@ -209,7 +209,7 @@ final class DeviceSession {
             "hw.lcd.width": String(info.width), "hw.lcd.height": String(info.height), "hw.lcd.density": String(density),
         ])
         grpcPort = 0
-        physical = PhysicalLink(id: device.id, stream: stream, store: store, info: info, isWireless: device.isWireless)
+        physical = PhysicalLink(id: device.id, stream: stream, store: store, info: info, link: device.link)
         openSkin = try DeviceSkin.load(avd: avd).croppedToBody()
         skin = openSkin
         closedSkin = nil
@@ -790,8 +790,7 @@ final class DeviceSession {
 
         // Without a window the emulator's "auto" GPU mode falls back to software rendering (~20 fps), so the
         // host GPU is used unless the AVD asks for software rendering.
-        let software = ["swiftshader_indirect", "swiftshader", "swangle", "swangle_indirect", "lavapipe"]
-        let gpu = software.contains(avd.config["hw.gpu.mode"] ?? "") ? "swiftshader_indirect" : "host"
+        let gpu = EmulatorProcess.gpuMode(for: avd)
         // The emulator's own sound output can deadlock it (see `DeviceAudio`), so this app plays the sound,
         // unless the arguments passed along already say what to do with it. Only the emulator's own audio
         // reaches the Mac's microphone, so a device that uses it runs with that, and takes the risk.
@@ -877,23 +876,11 @@ final class DeviceSession {
         tearDown()
     }
 
-    /// Why the emulator gave up, from its log: the last line it marked fatal or an error, else the last one
-    /// that is not its own running commentary (QEMU's complaints come unmarked), else its last line.
     private func startFailure() -> String {
-        let lines = ((try? String(contentsOf: emulatorLog, encoding: .utf8)) ?? "")
-            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let chatter = ["INFO", "WARNING", "DEBUG", "VERBOSE"]
-        let line = lines.last { $0.hasPrefix("FATAL") || $0.hasPrefix("ERROR") }
-            ?? lines.last { line in !chatter.contains { line.hasPrefix($0) } }
-            ?? lines.last
-        // "FATAL        | message" → "message"
-        let message = line.map { $0.split(separator: "|", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? $0 }
-        return (message.map { "模拟器启动后就退出了：\($0)" } ?? "模拟器启动后就退出了。") + "\n\n日志：\(emulatorLog.path)"
+        EmulatorProcess.failure(inLog: emulatorLog) + "\n\n日志：\(emulatorLog.path)"
     }
 
-    private var emulatorLog: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("emulator-shell-\(avd.id).log")
-    }
+    private var emulatorLog: URL { EmulatorProcess.log(of: avd.id) }
 
     private func tearDown() {
         guard state != .stopped else { return }
@@ -1559,7 +1546,7 @@ final class DeviceSession {
         stream.addAudioSink(key) { samples, _ in player.play(samples) }
         if let store = physical.store {
             let controls = physical.controls ?? PhysicalControls(id: physical.id, name: avd.name, info: physical.info,
-                                                                  isWireless: physical.isWireless, store: store)
+                                                                  link: physical.link, store: store)
             physical.controls = controls
             chrome?.panel = { AnyView(PhysicalMorePanel(controls: controls)) }
         }
@@ -1783,7 +1770,8 @@ final class PhysicalLink {
     var stream: ScrcpyStream
     weak var store: PhysicalDeviceStore?
     let info: DeviceInfo
-    let isWireless: Bool
+    /// How the device is connected, in a word.
+    let link: String
     var controls: PhysicalControls?
     /// The device refuses input from adb (see `DeviceInfo.inputBlocked`), and when that was last said.
     var inputBlocked: Bool
@@ -1794,12 +1782,12 @@ final class PhysicalLink {
     /// Whether the device was asked which way round it is held since the video last changed size.
     var rotationChecked = false
 
-    init(id: String, stream: ScrcpyStream, store: PhysicalDeviceStore, info: DeviceInfo, isWireless: Bool) {
+    init(id: String, stream: ScrcpyStream, store: PhysicalDeviceStore, info: DeviceInfo, link: String) {
         self.id = id
         self.stream = stream
         self.store = store
         self.info = info
-        self.isWireless = isWireless
+        self.link = link
         inputBlocked = info.inputBlocked || store.inputRefused.contains(id)
     }
 }

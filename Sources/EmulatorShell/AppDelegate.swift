@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
         manager.listenForShowRequests()
+        peerQuestion = PeerQuestionWindow(peers: manager.peers)
         guard let launchAvd else {
             showManager()
             checkForwarder()
@@ -88,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    private var peerQuestion: PeerQuestionWindow?
     private var becomingActive: TimeInterval = 0
     private var becameActive: TimeInterval = 0
     private var reopenedWhileBecomingActive: TimeInterval = 0
@@ -117,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillTerminate(_ notification: Notification) {
         manager.stopAllSessions()
+        manager.remotes.shutdown()
+        manager.peers.shutdown()
     }
 
     private func fail(_ message: String) {
@@ -147,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         NSApp.activate()
         managerWindow?.makeKeyAndOrderFront(nil)
+        manager.remotes.start()
+        manager.peers.start(manager: manager)
     }
 
     /// Android SDK…: the sheet for switching between SDKs, over the manager window.

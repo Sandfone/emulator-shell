@@ -20,6 +20,7 @@ struct ManagerView: View {
             manager.refreshEnvironment()
         }
         .onChange(of: manager.phones.devices) { _, _ in manager.followPhysicalSelection() }
+        .onChange(of: manager.peers.links.flatMap { link in link.avds.map { link.deviceId($0.id) } }) { _, _ in manager.followPeerSelection() }
         .onChange(of: manager.phones.adbInstalled) { _, _ in manager.followPhysicalSelection() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -32,6 +33,15 @@ struct ManagerView: View {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .help("通过 Wi-Fi 配对 Android 11 及以上的设备  ⇧⌘N")
                 .disabled(manager.showsOnboarding)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    manager.sheet = .peers
+                } label: {
+                    Label("其他电脑", systemImage: "desktopcomputer.and.arrow.down")
+                }
+                .labelStyle(.titleAndIcon)
+                .help("使用另一台电脑上的模拟器，或让别的电脑使用这台")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -50,6 +60,10 @@ struct ManagerView: View {
             case .images: ImagesSheet(manager: manager)
             case .pairing: PairingSheet(manager: manager)
             case .sdk: SdkSheet(manager: manager)
+            case let .remoteHost(host): RemoteHostSheet(manager: manager, host: host)
+            case .peers: PeersSheet(manager: manager)
+            case let .peerForm(link, form): PeerFormSheet(manager: manager, link: link, form: form)
+            case let .peerImages(link): PeerImagesSheet(manager: manager, link: link)
             }
         }
         .alert(
@@ -60,12 +74,18 @@ struct ManagerView: View {
             switch confirmation {
             case let .delete(avd): Button("删除", role: .destructive) { manager.delete(avd) }
             case let .wipe(avd): Button("擦除", role: .destructive) { manager.wipe(avd) }
+            case let .removeHost(host): Button("移除", role: .destructive) { manager.removeHost(host) }
+            case let .deletePeerAvd(link, avd): Button("删除", role: .destructive) { link.delete(avd) }
+            case let .wipePeerAvd(link, avd): Button("擦除", role: .destructive) { link.wipe(avd) }
+            case let .forgetPeer(link): Button("取消配对", role: .destructive) { manager.forgetPeer(link) }
             }
             Button("取消", role: .cancel) {}
         } message: { confirmation in
             switch confirmation {
-            case .delete: Text("它的数据和快照会一起删除，无法撤销。系统镜像会保留。")
-            case .wipe: Text("已安装的应用、账号和快照都会被清除，相当于恢复出厂设置。")
+            case .delete, .deletePeerAvd: Text("它的数据和快照会一起删除，无法撤销。系统镜像会保留。")
+            case .removeHost: Text("只从本 App 移除。主机上的模拟器和数据都会保留，正在运行的会继续运行。")
+            case .forgetPeer: Text("双方都不能再使用对方的模拟器。那台电脑上的模拟器和数据都会保留。")
+            case .wipe, .wipePeerAvd: Text("已安装的应用、账号和快照都会被清除，相当于恢复出厂设置。")
             }
         }
         .alert("操作没有完成", isPresented: Binding(get: { manager.errorMessage != nil }, set: { if !$0 { manager.errorMessage = nil } })) {
@@ -79,6 +99,10 @@ struct ManagerView: View {
         switch manager.confirmation {
         case let .delete(avd)?: "删除“\(avd.name)”？"
         case let .wipe(avd)?: "擦除“\(avd.name)”的数据？"
+        case let .removeHost(host)?: "移除“\(host.title)”？"
+        case let .deletePeerAvd(link, avd)?: "删除“\(link.known.name)”上的“\(avd.name)”？"
+        case let .wipePeerAvd(link, avd)?: "擦除“\(link.known.name)”上“\(avd.name)”的数据？"
+        case let .forgetPeer(link)?: "取消和“\(link.known.name)”的配对？"
         case nil: ""
         }
     }
@@ -100,7 +124,7 @@ private struct Sidebar: View {
 
     private var phones: [PhysicalDevice] {
         let filter = manager.filter.trimmingCharacters(in: .whitespaces)
-        return manager.phones.devices.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+        return manager.phones.ownDevices.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
     }
 
     var body: some View {
@@ -124,9 +148,23 @@ private struct Sidebar: View {
                     }
                 }
             }
+            ForEach(manager.peers.links, id: \.known.id) { link in
+                PeerSection(manager: manager, link: link, filter: manager.filter.trimmingCharacters(in: .whitespaces))
+            }
+            ForEach(manager.remotes.links, id: \.host.id) { link in
+                RemoteHostSection(manager: manager, link: link, filter: manager.filter.trimmingCharacters(in: .whitespaces))
+            }
         }
         .contextMenu(forSelectionType: String.self) { ids in
-            if let avd = manager.avds.first(where: { $0.id == ids.first }) {
+            if let link = manager.peers.link(tag: ids.first) {
+                PeerActions(manager: manager, link: link)
+            } else if let (link, avd) = manager.peers.emulator(tag: ids.first) {
+                PeerEmulatorActions(manager: manager, link: link, avd: avd)
+            } else if let link = manager.remotes.link(tag: ids.first) {
+                RemoteHostActions(manager: manager, link: link)
+            } else if let (link, avd) = manager.remotes.emulator(tag: ids.first) {
+                RemoteEmulatorActions(manager: manager, link: link, avd: avd)
+            } else if let avd = manager.avds.first(where: { $0.id == ids.first }) {
                 AvdActions(manager: manager, avd: avd, includeStart: true)
             } else if let device = manager.phones.devices.first(where: { $0.id == ids.first }) {
                 PhysicalActions(manager: manager, device: device, includeMain: true)
@@ -134,12 +172,16 @@ private struct Sidebar: View {
         } primaryAction: { ids in
             if let device = manager.phones.devices.first(where: { $0.id == ids.first }), device.isOnline {
                 manager.mirror(device)
+            } else if let (link, avd) = manager.remotes.emulator(tag: ids.first) {
+                link.start(avd.id)
+            } else if let (link, avd) = manager.peers.emulator(tag: ids.first) {
+                if avd.state == .stopped { link.start(avd) }
             } else if let avd = manager.avds.first(where: { $0.id == ids.first }) {
                 if manager.status(of: avd).isStopped { manager.start(avd) } else { manager.showWindow(of: avd) }
             }
         }
         .overlay {
-            if !manager.filter.isEmpty && sections.isEmpty && phones.isEmpty && !manager.avds.isEmpty {
+            if !manager.filter.isEmpty && sections.isEmpty && phones.isEmpty && !manager.avds.isEmpty && manager.remotes.links.isEmpty && manager.peers.links.isEmpty {
                 Text("没有名称包含“\(manager.filter)”的模拟器").font(.callout).foregroundStyle(.secondary).padding()
             }
         }
@@ -175,9 +217,6 @@ private struct Sidebar: View {
             }
         }
     }
-}
-
-extension Sidebar {
 }
 
 private struct SidebarRow: View {
@@ -243,8 +282,17 @@ private struct DetailPane: View {
 
     @ViewBuilder
     private var content: some View {
-        if manager.showsOnboarding {
+        // Before the page about a missing SDK: this Mac needs none to use another computer's emulators.
+        if let link = manager.peers.link(tag: manager.selection) {
+            PeerDetail(manager: manager, link: link)
+        } else if let (link, avd) = manager.peers.emulator(tag: manager.selection) {
+            PeerEmulatorDetail(manager: manager, link: link, avd: avd).id(link.deviceId(avd.id))
+        } else if manager.showsOnboarding {
             SdkOnboardingView(manager: manager)
+        } else if let link = manager.remotes.link(tag: manager.selection) {
+            RemoteHostDetail(manager: manager, link: link)
+        } else if let (link, avd) = manager.remotes.emulator(tag: manager.selection) {
+            RemoteEmulatorDetail(manager: manager, link: link, avd: avd).id(link.deviceId(avd.id))
         } else if manager.selection?.hasPrefix("device:") == true {
             PhysicalDetailPane(manager: manager)
         } else if manager.avds.isEmpty {

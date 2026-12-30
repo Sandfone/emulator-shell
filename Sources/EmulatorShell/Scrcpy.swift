@@ -1,12 +1,10 @@
-import AppKit
-import CoreMedia
-import VideoToolbox
+import Foundation
 
 /// A physical device's screen, sound and input through scrcpy-server (`vendor/scrcpy`), which runs on the
 /// device with `app_process` as the shell user: no app is installed.
 ///
 /// One adb forward tunnel carries three sockets, connected in this order: video (H.264 from the device's
-/// encoder, decoded here with VideoToolbox), audio (raw 48 kHz 16-bit stereo, Android 11+) and control
+/// encoder, decoded by `H264Decoder`), audio (raw 48 kHz 16-bit stereo, Android 11+) and control
 /// (input from here, the device's clipboard back). All integers on them are big-endian. The protocol is
 /// scrcpy 5.0.1's; the server refuses a client of another version.
 ///
@@ -21,6 +19,9 @@ final class ScrcpyStream {
         var maxSize = 1920
         var bitRate = 8_000_000
         var audio = true
+        /// Takes the sound from the apps playing it rather than from the device's output, which is silent on an
+        /// emulator. Android 13 and later; an app may refuse to be recorded.
+        var audioFromApps = false
         var stayAwake = true
         var showTouches = false
         var clipboardSync = true
@@ -116,14 +117,13 @@ final class ScrcpyStream {
 
     // MARK: Sinks
 
-    /// Receives each decoded frame (32-bit BGRA, IOSurface-backed) with its time on the host clock, on the
-    /// stream's own thread.
-    func addFrameSink(_ key: AnyHashable, _ sink: @escaping @Sendable (CVPixelBuffer, CMTime) -> Void) {
+    /// Receives each decoded frame with its time on the host clock, on one of the stream's own threads.
+    func addFrameSink(_ key: AnyHashable, _ sink: @escaping @Sendable (ScrcpyFrame, ScrcpyTime) -> Void) {
         sinks.setFrame(key, sink)
     }
 
     /// Receives the sound as 16-bit interleaved stereo at 48 kHz, with the time of its first sample.
-    func addAudioSink(_ key: AnyHashable, _ sink: @escaping @Sendable (Data, CMTime) -> Void) {
+    func addAudioSink(_ key: AnyHashable, _ sink: @escaping @Sendable (Data, ScrcpyTime) -> Void) {
         sinks.setAudio(key, sink)
     }
 
@@ -132,7 +132,7 @@ final class ScrcpyStream {
     }
 
     /// The latest frame, for the device manager's preview and screenshots.
-    var lastFrame: CVPixelBuffer? { sinks.lastFrame }
+    var lastFrame: ScrcpyFrame? { sinks.lastFrame }
 
     // MARK: Control
 
@@ -264,15 +264,15 @@ private struct ControlMessage {
 /// Where decoded frames and sound go; read from the stream's threads, changed from the main thread.
 final class ScrcpySinks: @unchecked Sendable {
     private let lock = NSLock()
-    private var frames: [AnyHashable: @Sendable (CVPixelBuffer, CMTime) -> Void] = [:]
-    private var audio: [AnyHashable: @Sendable (Data, CMTime) -> Void] = [:]
-    private var last: CVPixelBuffer?
+    private var frames: [AnyHashable: @Sendable (ScrcpyFrame, ScrcpyTime) -> Void] = [:]
+    private var audio: [AnyHashable: @Sendable (Data, ScrcpyTime) -> Void] = [:]
+    private var last: ScrcpyFrame?
 
-    func setFrame(_ key: AnyHashable, _ sink: @escaping @Sendable (CVPixelBuffer, CMTime) -> Void) {
+    func setFrame(_ key: AnyHashable, _ sink: @escaping @Sendable (ScrcpyFrame, ScrcpyTime) -> Void) {
         lock.lock(); frames[key] = sink; lock.unlock()
     }
 
-    func setAudio(_ key: AnyHashable, _ sink: @escaping @Sendable (Data, CMTime) -> Void) {
+    func setAudio(_ key: AnyHashable, _ sink: @escaping @Sendable (Data, ScrcpyTime) -> Void) {
         lock.lock(); audio[key] = sink; lock.unlock()
     }
 
@@ -280,12 +280,12 @@ final class ScrcpySinks: @unchecked Sendable {
         lock.lock(); frames[key] = nil; audio[key] = nil; lock.unlock()
     }
 
-    var lastFrame: CVPixelBuffer? {
+    var lastFrame: ScrcpyFrame? {
         lock.lock(); defer { lock.unlock() }
         return last
     }
 
-    func deliver(_ frame: CVPixelBuffer, at time: CMTime) {
+    func deliver(_ frame: ScrcpyFrame, at time: ScrcpyTime) {
         lock.lock()
         last = frame
         let targets = Array(frames.values)
@@ -293,7 +293,7 @@ final class ScrcpySinks: @unchecked Sendable {
         targets.forEach { $0(frame, time) }
     }
 
-    func deliverAudio(_ samples: Data, at time: CMTime) {
+    func deliverAudio(_ samples: Data, at time: ScrcpyTime) {
         lock.lock()
         let targets = Array(audio.values)
         lock.unlock()
@@ -422,6 +422,7 @@ private final class ScrcpyConnection: @unchecked Sendable {
             "max_size=\(options.maxSize)", "video_bit_rate=\(options.bitRate)",
             options.audio ? "audio_codec=raw" : "audio=false",
         ]
+        if options.audio, options.audioFromApps { arguments.append("audio_source=playback") }
         if options.stayAwake { arguments.append("stay_awake=true") }
         if options.showTouches { arguments.append("show_touches=true") }
         if !options.clipboardSync { arguments.append("clipboard_autosync=false") }
@@ -471,7 +472,7 @@ private final class ScrcpyConnection: @unchecked Sendable {
     private func readVideo(_ socket: ScrcpySocket) throws {
         let codec = try socket.readU32()
         guard codec == 0x6832_3634 else { throw ShellError("视频编码不是 H.264（\(String(codec, radix: 16))）") }
-        let decoder = H264Decoder { [sinks] frame, time in sinks.deliver(frame, at: time) }
+        let decoder = try H264Decoder { [sinks] frame, time in sinks.deliver(frame, at: time) }
         while true {
             let header = try socket.read(12)
             let first = header.readU32(at: 0)
@@ -599,7 +600,7 @@ private final class ScrcpyConnection: @unchecked Sendable {
     }
 
     private static func canBind(_ port: Int) -> Bool {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, streamSocket, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
         var address = sockaddr_in()
@@ -649,6 +650,10 @@ private final class LineSplitter: @unchecked Sendable {
 
 // MARK: - Socket
 
+// Under names of their own, as the class below has methods called the same.
+private func sendBytes(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int, _ flags: Int32) -> Int { send(fd, bytes, count, flags) }
+private func shutDown(_ fd: Int32) { _ = shutdown(fd, Int32(SHUT_RDWR)) }
+
 /// A blocking TCP socket to the adb forward on localhost.
 private final class ScrcpySocket: @unchecked Sendable {
     private let fd: Int32
@@ -656,11 +661,13 @@ private final class ScrcpySocket: @unchecked Sendable {
     private var isShut = false
 
     init(port: Int) throws {
-        fd = socket(AF_INET, SOCK_STREAM, 0)
+        fd = socket(AF_INET, streamSocket, 0)
         guard fd >= 0 else { throw ShellError("socket: \(String(cString: strerror(errno)))") }
+        #if os(macOS)
         var on: Int32 = 1
-        // A write to a socket the device closed must fail, not kill the app with SIGPIPE.
+        // A write to a socket the device closed must fail, not kill the app with SIGPIPE. (On Linux the app ignores it.)
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #endif
         var address = sockaddr_in()
         address.sin_family = sa_family_t(AF_INET)
         address.sin_port = in_port_t(UInt16(port).bigEndian)
@@ -678,7 +685,7 @@ private final class ScrcpySocket: @unchecked Sendable {
 
     func setNoDelay() {
         var on: Int32 = 1
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, Int32(IPPROTO_TCP), TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
     }
 
     func read(_ count: Int) throws -> Data {
@@ -705,7 +712,7 @@ private final class ScrcpySocket: @unchecked Sendable {
         try data.withUnsafeBytes { buffer in
             var offset = 0
             while offset < buffer.count {
-                let sent = Darwin.send(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset, 0)
+                let sent = sendBytes(fd, buffer.baseAddress!.advanced(by: offset), buffer.count - offset, 0)
                 if sent > 0 {
                     offset += sent
                 } else if sent < 0 && errno == EINTR {
@@ -722,7 +729,7 @@ private final class ScrcpySocket: @unchecked Sendable {
         defer { lock.unlock() }
         guard !isShut else { return }
         isShut = true
-        Darwin.shutdown(fd, SHUT_RDWR)
+        shutDown(fd)
     }
 }
 
@@ -737,144 +744,6 @@ private extension Data {
 
     func readU64(at offset: Int) -> UInt64 {
         self[startIndex + offset ..< startIndex + offset + 8].reduce(0) { $0 << 8 | UInt64($1) }
-    }
-}
-
-// MARK: - Decoding
-
-/// Maps a stream's timestamps (microseconds on the device's clock) onto the host clock, anchored at the
-/// first packet; re-anchored if they drift more than half a second from when packets arrive.
-struct HostClockMapper {
-    private var anchor: (pts: Int64, host: CMTime)?
-
-    mutating func hostTime(pts: Int64) -> CMTime {
-        let now = ScreenRecorder.now
-        if let anchor {
-            let time = CMTimeAdd(anchor.host, CMTime(value: pts - anchor.pts, timescale: 1_000_000))
-            if abs(CMTimeGetSeconds(CMTimeSubtract(time, now))) < 0.5 { return time }
-        }
-        anchor = (pts, now)
-        return now
-    }
-
-    mutating func reset() { anchor = nil }
-}
-
-/// Decodes the H.264 stream with VideoToolbox into IOSurface-backed BGRA frames, which Core Animation shows
-/// as they are and the recorder encodes again.
-private final class H264Decoder {
-    private let output: (CVPixelBuffer, CMTime) -> Void
-    private var format: CMVideoFormatDescription?
-    private var session: VTDecompressionSession?
-    private var clock = HostClockMapper()
-
-    init(output: @escaping (CVPixelBuffer, CMTime) -> Void) {
-        self.output = output
-    }
-
-    deinit { invalidate() }
-
-    func reset() {
-        clock.reset()
-    }
-
-    /// A config packet: the SPS and PPS, Annex B.
-    func configure(_ data: Data) {
-        let units = Self.nalUnits(data)
-        guard let sps = units.first(where: { ($0.first ?? 0) & 0x1F == 7 }),
-              let pps = units.first(where: { ($0.first ?? 0) & 0x1F == 8 }) else { return }
-        var description: CMVideoFormatDescription?
-        let status = sps.withUnsafeBytes { spsBytes in
-            pps.withUnsafeBytes { ppsBytes in
-                let pointers = [spsBytes.bindMemory(to: UInt8.self).baseAddress!, ppsBytes.bindMemory(to: UInt8.self).baseAddress!]
-                let sizes = [sps.count, pps.count]
-                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    allocator: nil, parameterSetCount: 2, parameterSetPointers: pointers, parameterSetSizes: sizes,
-                    nalUnitHeaderLength: 4, formatDescriptionOut: &description)
-            }
-        }
-        guard status == noErr, let description else {
-            Log.error("cannot read the stream's parameter sets (\(status))")
-            return
-        }
-        if let session, VTDecompressionSessionCanAcceptFormatDescription(session, formatDescription: description) {
-            format = description
-            return
-        }
-        invalidate()
-        format = description
-        let attributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        var session: VTDecompressionSession?
-        let created = VTDecompressionSessionCreate(allocator: nil, formatDescription: description, decoderSpecification: nil,
-                                                   imageBufferAttributes: attributes as CFDictionary,
-                                                   outputCallback: nil, decompressionSessionOut: &session)
-        guard created == noErr, let session else {
-            Log.error("cannot start the video decoder (\(created))")
-            return
-        }
-        VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        self.session = session
-    }
-
-    func decode(_ data: Data, pts: Int64) {
-        guard let session, let format else { return }
-        // Annex B start codes become 4-byte lengths; parameter sets in the frame are left out.
-        var avcc = Data(capacity: data.count + 16)
-        for unit in Self.nalUnits(data) where ![7, 8].contains((unit.first ?? 0) & 0x1F) {
-            var length = UInt32(unit.count).bigEndian
-            withUnsafeBytes(of: &length) { avcc.append(contentsOf: $0) }
-            avcc.append(unit)
-        }
-        guard !avcc.isEmpty else { return }
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: avcc.count, blockAllocator: nil,
-                                                 customBlockSource: nil, offsetToData: 0, dataLength: avcc.count, flags: 0,
-                                                 blockBufferOut: &block) == noErr, let block else { return }
-        avcc.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: avcc.count) }
-        let time = clock.hostTime(pts: pts)
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
-        var size = avcc.count
-        var sample: CMSampleBuffer?
-        guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
-                                        sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
-                                        sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample else { return }
-        let output = self.output
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { status, _, image, presentation, _ in
-            guard status == noErr, let image else { return }
-            output(image, presentation)
-        }
-        if status == kVTInvalidSessionErr { invalidate() }
-    }
-
-    private func invalidate() {
-        if let session { VTDecompressionSessionInvalidate(session) }
-        session = nil
-    }
-
-    /// The NAL units of Annex B data, without their start codes.
-    static func nalUnits(_ data: Data) -> [Data] {
-        var units: [Data] = []
-        let bytes = [UInt8](data)
-        var index = 0, start = -1
-        while index + 2 < bytes.count {
-            if bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 {
-                if start >= 0 {
-                    var end = index
-                    if end > start, bytes[end - 1] == 0 { end -= 1 }
-                    units.append(Data(bytes[start..<end]))
-                }
-                index += 3
-                start = index
-            } else {
-                index += 1
-            }
-        }
-        if start >= 0, start < bytes.count { units.append(Data(bytes[start...])) }
-        return units
     }
 }
 

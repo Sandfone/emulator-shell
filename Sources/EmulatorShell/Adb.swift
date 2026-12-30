@@ -10,53 +10,8 @@ enum Adb {
     /// takes longer than `timeout`.
     static func run(_ arguments: [String], serial: String? = nil, input: Data? = nil,
                     timeout: Duration = .seconds(30)) async throws -> Data {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = (serial.map { ["-s", $0] } ?? []) + arguments
-        let output = Pipe(), errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
-        let stdin = Pipe()
-        process.standardInput = stdin
-        let out = DataCollector(), err = DataCollector()
-        output.fileHandleForReading.readabilityHandler = { out.append($0.availableData) }
-        errors.fileHandleForReading.readabilityHandler = { err.append($0.availableData) }
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-                let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                process.terminationHandler = { process in
-                    timer.cancel()
-                    output.fileHandleForReading.readabilityHandler = nil
-                    errors.fileHandleForReading.readabilityHandler = nil
-                    out.append(output.fileHandleForReading.readDataToEndOfFile())
-                    err.append(errors.fileHandleForReading.readDataToEndOfFile())
-                    if process.terminationStatus == 0, process.terminationReason == .exit {
-                        continuation.resume(returning: out.data)
-                    } else if process.terminationReason == .uncaughtSignal {
-                        continuation.resume(throwing: ShellError("adb \(arguments.first ?? "") 超时"))
-                    } else {
-                        let message = String(decoding: err.data.isEmpty ? out.data : err.data, as: UTF8.self)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        continuation.resume(throwing: ShellError(message.isEmpty ? "adb \(arguments.first ?? "") 失败（\(process.terminationStatus)）" : message))
-                    }
-                }
-                do {
-                    // Cancelled before it started: it never runs.
-                    guard !Task.isCancelled else { throw CancellationError() }
-                    try process.run()
-                    if let input { stdin.fileHandleForWriting.write(input) }
-                    try? stdin.fileHandleForWriting.close()
-                    let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
-                    DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timer)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        } onCancel: {
-            // `terminate()` raises on a task that has not been launched.
-            if process.isRunning { process.terminate() }
-        }
+        try await Subprocess.run(executable, (serial.map { ["-s", $0] } ?? []) + arguments, name: "adb \(arguments.first ?? "")",
+                                 input: input, timeout: timeout)
     }
 
     static func text(_ arguments: [String], serial: String? = nil, timeout: Duration = .seconds(30)) async throws -> String {
@@ -183,6 +138,17 @@ enum Adb {
         } catch let error where error.localizedDescription.contains("no such device") {
             // It went away by itself meanwhile.
         }
+    }
+
+    /// Disconnects without waiting for it, as while quitting.
+    static func disconnectLater(_ address: String) {
+        guard isInstalled else { return }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["disconnect", address]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     /// Switches a USB device to adb over TCP on port 5555 and connects to it there, the way that works on any
@@ -354,7 +320,10 @@ struct DeviceInfo: Hashable, Sendable {
     var codename: String { properties["ro.product.device"] ?? "" }
     var androidVersion: String { properties["ro.build.version.release"] ?? "?" }
     var sdk: Int { Int(properties["ro.build.version.sdk"] ?? "") ?? 0 }
-    var serialNumber: String? { properties["ro.serialno"].flatMap { $0.isEmpty ? nil : $0 } }
+    var serialNumber: String? { properties["ro.serialno"].flatMap { $0.isEmpty || Self.isEmulatorSerial($0) ? nil : $0 } }
+    /// Emulators have the emulator's version there ("EMULATOR37X3X10X0"), the same on all of them, which tells none
+    /// apart.
+    static func isEmulatorSerial(_ serialNumber: String) -> Bool { serialNumber.hasPrefix("EMULATOR") }
     var securityPatch: String? { properties["ro.build.version.security_patch"] }
     var buildId: String? { properties["ro.build.display.id"] ?? properties["ro.build.id"] }
     var abi: String? { properties["ro.product.cpu.abi"] }

@@ -141,7 +141,15 @@ enum HostPlatform {
     static let chip = "Apple 芯片"
     #else
     static let label = "x86_64"
-    static let chip = "Intel 处理器"
+    static let chip = "x86_64 处理器"
+    #endif
+
+    #if os(macOS)
+    static let logFile = "Library/Logs/EmulatorShell.log"
+    static let computer = "这台 Mac"
+    #else
+    static let logFile = ".local/state/emulator-shell/EmulatorShell.log"
+    static let computer = "这台电脑"
     #endif
 
     /// `abi` is a system image's folder name or an AVD's `abi.type`: `arm64-v8a`, `x86_64`, `x86`.
@@ -318,7 +326,7 @@ struct Avd: Identifiable, Hashable {
     func checkRunsOnThisMac() throws {
         // Both name the processor; the emulator wants each to be the Mac's.
         guard let abi = [config["abi.type"], config["hw.cpu.arch"]].compactMap({ $0 }).first(where: { !HostPlatform.runs(abi: $0) }) else { return }
-        throw ShellError("它的系统镜像是 \(abi) 架构，这台 Mac 是 \(HostPlatform.chip)，模拟器运行不了。请换用与这台 Mac 架构一致的系统镜像。")
+        throw ShellError("它的系统镜像是 \(abi) 架构，\(HostPlatform.computer)是 \(HostPlatform.chip)，模拟器运行不了。请换用与\(HostPlatform.computer)架构一致的系统镜像。")
     }
     var resolution: String? {
         guard let width = config["hw.lcd.width"], let height = config["hw.lcd.height"] else { return nil }
@@ -396,7 +404,13 @@ func allocatedSize(of folder: URL) -> Int64 {
     var total: Int64 = 0
     for case let file as URL in files {
         if let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true {
+            #if os(macOS)
             total += Int64(values.totalFileAllocatedSize ?? 0)
+            #else
+            // Foundation multiplies the blocks, which are of 512 bytes, by the file system's block size: 8 times too much.
+            var status = stat()
+            if lstat(file.path, &status) == 0 { total += Int64(status.st_blocks) * 512 }
+            #endif
         }
     }
     return total

@@ -58,6 +58,8 @@ cat > "$bundle/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSMicrophoneUsageDescription</key><string>把 Mac 的麦克风接到 Android 模拟器。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>查找其他电脑上的 Emulator Shell，使用它们的模拟器，并连接 Wi-Fi 上的 Android 设备。</string>
+    <key>NSBonjourServices</key><array><string>_emulator-shell._tcp</string></array>
 </dict>
 </plist>
 EOF

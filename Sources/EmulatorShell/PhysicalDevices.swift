@@ -36,8 +36,12 @@ struct PhysicalDevice: Identifiable, Hashable {
     var pairedAt: Date?
     /// The user disconnected it, so it stays offline until they connect it again.
     var wasDisconnected = false
+    /// The host an emulator on another computer runs on (see `RemoteHostLink`); nil for devices of one's own.
+    var remoteHost: String?
 
     var isOnline: Bool { state == .online && serial != nil }
+    /// How it is connected, in a word.
+    var link: String { remoteHost ?? (isWireless ? "Wi-Fi" : "USB") }
     /// The adb serials of its Wi-Fi connections.
     var wirelessSerials: [String] { serials.filter(AdbDevice.isWireless) }
 }
@@ -54,7 +58,10 @@ final class PhysicalDeviceStore {
         var isError = false
     }
 
+    /// Devices of one's own and the emulators of remote hosts.
     private(set) var devices: [PhysicalDevice] = []
+    /// `devices` without the emulators of remote hosts, which are listed under their host.
+    var ownDevices: [PhysicalDevice] { devices.filter { $0.remoteHost == nil } }
     private(set) var adbInstalled = Adb.isInstalled
     /// Installing platform-tools, 0...1.
     private(set) var installProgress: Double?
@@ -79,6 +86,15 @@ final class PhysicalDeviceStore {
     @ObservationIgnored private var adbReport: [AdbDevice] = []
     /// Connections being closed, by adb serial: no longer listed, though adb may still report them.
     @ObservationIgnored private var closing: Set<String> = []
+    /// An emulator on a remote host, as its adb connection here is listed.
+    struct Remote: Equatable {
+        let id: String
+        let name: String
+        let host: String
+    }
+
+    /// The remote emulators, by adb serial (a forwarded port on this Mac).
+    @ObservationIgnored private var remotes: [String: Remote] = [:]
     @ObservationIgnored private var isPairing = false
     @ObservationIgnored private var infos: [String: DeviceInfo] = [:]
     @ObservationIgnored private var fetching: Set<String> = []
@@ -139,6 +155,26 @@ final class PhysicalDeviceStore {
         rebuild()
     }
 
+    /// Names the remote emulator behind an adb serial, or with nil makes it a device like any other.
+    func setRemote(_ remote: Remote?, serial: String) {
+        guard remotes[serial] != remote else { return }
+        remotes[serial] = remote
+        rebuild()
+    }
+
+    func adbState(of serial: String) -> String? { adbReport.first { $0.serial == serial }?.state }
+
+    /// Drops dead connections to these ports of this Mac that no remote emulator is reached by.
+    func disconnectStale(ports: ClosedRange<Int>) {
+        for device in adbReport where device.state == "offline" && remotes[device.serial] == nil {
+            let parts = device.serial.split(separator: ":")
+            guard parts.count == 2, parts[0] == "127.0.0.1", let port = Int(parts[1]), ports.contains(port) else { continue }
+            Adb.disconnectLater(device.serial)
+        }
+    }
+
+    func closeSession(_ id: String) { sessions[id]?.close() }
+
     private func fetchInfo(_ serial: String) {
         guard !fetching.contains(serial) else { return }
         fetching.insert(serial)
@@ -180,7 +216,9 @@ final class PhysicalDeviceStore {
         for device in adbDevices.sorted(by: { !$0.isWireless && $1.isWireless }) {
             let serialNumber = infos[device.serial]?.serialNumber
             let key: String
-            if !device.isWireless {
+            if let remote = remotes[device.serial] {
+                key = String(remote.id.dropFirst("device:".count))
+            } else if !device.isWireless {
                 key = device.serial
                 if let serialNumber, cabled[serialNumber] == nil { cabled[serialNumber] = key }
             } else {
@@ -190,7 +228,10 @@ final class PhysicalDeviceStore {
             groups[key, default: []].append(device)
         }
         var paired = pairedDevices
-        var pairedChanged = false
+        // Entries made for emulators before these were told apart from devices stand for no one device.
+        let shared = paired.keys.filter(DeviceInfo.isEmulatorSerial)
+        for key in shared { paired[key] = nil }
+        var pairedChanged = !shared.isEmpty
         var list: [PhysicalDevice] = []
         for key in order {
             let members = groups[key] ?? []
@@ -205,12 +246,14 @@ final class PhysicalDeviceStore {
             case "no permissions": state = .noPermissions
             default: state = .offline
             }
-            let name = info?.marketName ?? (state == .unauthorized ? "未授权的设备" : primary.model ?? primary.serial)
+            let remote = remotes[primary.serial]
+            let name = remote?.name ?? info?.marketName ?? (state == .unauthorized ? "未授权的设备" : primary.model ?? primary.serial)
             var device = PhysicalDevice(id: "device:" + key, serial: primary.state == "device" ? primary.serial : nil,
                                         serials: members.map(\.serial), state: state, isWireless: primary.isWireless,
                                         name: name, info: info)
+            device.remoteHost = remote?.host
             let wireless = usable.filter(\.isWireless)
-            if !wireless.isEmpty, let serialNumber = info?.serialNumber {
+            if remote == nil, !wireless.isEmpty, let serialNumber = info?.serialNumber {
                 // Remembered so the device stays listed while it is away, and can be reached again.
                 var entry = paired[serialNumber] ?? [:]
                 entry["name"] = name
@@ -316,6 +359,7 @@ final class PhysicalDeviceStore {
         if let value = saved["clipboardSync"] as? Bool { options.clipboardSync = value }
         // Sound needs Android 11; asking an older device only opens a socket it reports disabled on.
         if (device(id)?.info?.sdk ?? 0) < 30 { options.audio = false }
+        options.audioFromApps = device(id)?.remoteHost != nil && (device(id)?.info?.sdk ?? 0) >= 33
         return options
     }
 

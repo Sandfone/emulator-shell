@@ -141,6 +141,7 @@ enum Java {
                 return .tooOld(home: older.home, version: older.version)
             }
         }
+        #if os(macOS)
         let homebrew = ["/opt/homebrew", "/usr/local"].flatMap { prefix in
             ["openjdk", "openjdk@21", "openjdk@17"].map { "\(prefix)/opt/\($0)/libexec/openjdk.jdk/Contents/Home" }
         }
@@ -148,11 +149,17 @@ enum Java {
                           "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
                           FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Android Studio.app/Contents/jbr/Contents/Home").path]
             + homebrew
+        #else
+        let installed = ((try? FileManager.default.contentsOfDirectory(atPath: "/usr/lib/jvm")) ?? []).sorted(by: >).map { "/usr/lib/jvm/\($0)" }
+        let candidates: [String?] = [ProcessInfo.processInfo.environment["JAVA_HOME"], "/opt/android-studio/jbr", "/snap/android-studio/current/jbr"] + installed
+        #endif
         for candidate in candidates {
             if let found = consider(candidate) { return found }
         }
+        #if os(macOS)
         if let found = consider(systemJavaHome(["-v", "\(minimumVersion)+"])) { return found }
         _ = consider(systemJavaHome([]))
+        #endif
         if let older { return .tooOld(home: older.home, version: older.version) }
         return .missing
     }

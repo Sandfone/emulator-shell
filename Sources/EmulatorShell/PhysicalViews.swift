@@ -38,9 +38,8 @@ struct PhysicalRow: View {
     private var subtitle: String {
         switch device.state {
         case .online:
-            let link = device.isWireless ? "Wi-Fi" : "USB"
-            return device.info.map { "\(link) · Android \($0.androidVersion)" } ?? link
-        case .unauthorized: return "等待在手机上允许 USB 调试"
+            return device.info.map { "\(device.link) · Android \($0.androidVersion)" } ?? device.link
+        case .unauthorized: return device.remoteHost == nil ? "等待在手机上允许 USB 调试" : "等待允许调试"
         case .connecting: return "正在连接…"
         case .offline: return device.isWireless ? "离线 · Wi-Fi" : "离线"
         case .noPermissions: return "没有 USB 访问权限"
@@ -99,7 +98,7 @@ struct PhysicalActions: View {
                 Button("发送文字到剪贴板…") { SendTextPrompt.show(for: device, phones: phones) }
                 Divider()
             }
-            if !device.isWireless {
+            if !device.isWireless, device.remoteHost == nil {
                 Button("切换为无线连接") { phones.switchToWireless(device.id) }
                     .disabled(phones.busy.contains(device.id))
             }
@@ -108,16 +107,16 @@ struct PhysicalActions: View {
                 NSWorkspace.shared.open(FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0])
             }
             Divider()
-            if !device.wirelessSerials.isEmpty {
+            if !device.wirelessSerials.isEmpty, device.remoteHost == nil {
                 Button(device.isWireless ? "断开连接" : "断开 Wi-Fi 连接") { phones.disconnect(device.id) }
                     .disabled(phones.busy.contains(device.id))
             }
             Button("重启设备") { phones.reboot(device.id) }
-        } else {
+        } else if device.remoteHost == nil {
             Button("重新连接") { phones.reconnect(device.id) }
                 .disabled(phones.busy.contains(device.id))
         }
-        if device.isWireless || device.pairedAt != nil {
+        if device.remoteHost == nil, device.isWireless || device.pairedAt != nil {
             Button("忘记此设备…") { ForgetPrompt.show(for: device, phones: phones) }
                 .disabled(phones.busy.contains(device.id))
         }
@@ -163,9 +162,11 @@ struct PhysicalDetailPane: View {
     }
 }
 
-private struct PhysicalDetail: View {
+struct PhysicalDetail: View {
     let manager: DeviceManager
     let device: PhysicalDevice
+    /// Stops the emulator, for one on a remote host.
+    var stop: (() -> Void)?
 
     var body: some View {
         let phones = manager.phones
@@ -218,6 +219,10 @@ private struct PhysicalDetail: View {
                             Button { SendTextPrompt.show(for: device, phones: phones) } label: { Label("发送文字", systemImage: "doc.on.clipboard") }
                                 .disabled(phones.sendingClipboard.contains(device.id))
                                 .help("输入一段文字，添加到设备的剪贴板，在设备上长按输入框粘贴  ⌃⌘V")
+                            if let stop {
+                                Button { stop() } label: { Label("停止", systemImage: "stop.fill") }
+                                    .help("关闭主机上的模拟器")
+                            }
                             Menu {
                                 PhysicalActions(manager: manager, device: device, includeMain: false)
                             } label: {
@@ -266,7 +271,7 @@ private struct PhysicalDetail: View {
     }
 
     private var status: String {
-        var parts = ["已连接", device.isWireless ? "Wi-Fi" : "USB"]
+        var parts = ["已连接", device.link]
         if let serial = device.serial { parts.append(serial) }
         if manager.phones.isMirroring(device.id) { parts.append("正在投屏") }
         return parts.joined(separator: " · ")
@@ -309,7 +314,7 @@ private struct PhysicalDetail: View {
     }
 
     private func connectionRows(_ info: DeviceInfo) -> [(String, String)] {
-        var rows = [("方式", device.isWireless ? "Wi-Fi（无线调试）" : "USB")]
+        var rows = [("方式", device.remoteHost.map { "通过“\($0)”" } ?? (device.isWireless ? "Wi-Fi（无线调试）" : "USB"))]
         if let serial = device.serial { rows.append((device.isWireless ? "地址" : "序列号", serial)) }
         if device.serials.count > 1 { rows.append(("也连着", device.serials.filter { $0 != device.serial }.joined(separator: ", "))) }
         let mirroring = info.sdk < 21 ? "不支持（需要 Android 5.0）"
