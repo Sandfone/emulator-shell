@@ -31,8 +31,28 @@ final class EmulatorProcess: @unchecked Sendable {
         return software.contains(avd.config["hw.gpu.mode"] ?? "") ? "swiftshader_indirect" : "host"
     }
 
+    /// Emulator arguments an AVD needs on a Linux host, by the `image.sysdir.1` of its image. Newer x86_64 images
+    /// (API 37.2, and 36.1 by other projects' reports) read pictures back through direct memory only, and their
+    /// display service aborts every few seconds ("Assertion failed: !…hasReadColorBufferDma") where the emulator does
+    /// not offer that. Emulator 37.3 offers it with both of these on, and has the first one off. Older images do without.
+    static func linuxArguments(sysdir: String?) -> [String] {
+        guard let folder = sysdir?.split(separator: "/").first(where: { $0.hasPrefix("android-") }) else { return [] }
+        let api = Int(folder.dropFirst("android-".count).prefix(while: \.isNumber))
+        // Previews go by a name.
+        if let api, api < 36 { return [] }
+        return ["-feature", "GLDirectMem,HasSharedSlotsHostMemoryAllocator"]
+    }
+
     static func log(of avdId: String) -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("emulator-shell-\(avdId).log")
+    }
+
+    /// Whether an emulator that is shutting down has saved its state, after which it has nothing left to lose.
+    static func hasSavedState(inLog file: URL) -> Bool {
+        guard let log = try? FileHandle(forReadingFrom: file), let size = try? log.seekToEnd() else { return false }
+        defer { try? log.close() }
+        try? log.seek(toOffset: size > 8192 ? size - 8192 : 0)
+        return String(decoding: (try? log.readToEnd()) ?? Data(), as: UTF8.self).contains("Saving snapshot 'default_boot' took")
     }
 
     /// Why the emulator gave up, from its log: the last line it marked fatal or an error, else the last one
@@ -70,7 +90,7 @@ final class EmulatorProcess: @unchecked Sendable {
         process.standardOutput = log
         process.standardError = log
         process.terminationHandler = { [weak self] _ in self?.onExit?() }
-        try process.run()
+        try process.runWithSignals()
         self.process = process
     }
 
@@ -86,9 +106,10 @@ final class EmulatorProcess: @unchecked Sendable {
         kill(process.processIdentifier, SIGINT)
     }
 
-    func terminate() {
+    /// For one that did not exit after `interrupt()`.
+    func forceEnd() async {
         guard let process, process.isRunning else { return }
-        process.terminate()
+        await EmulatorEnding.end(process.processIdentifier, patience: nil) { process.isRunning }
     }
 
     /// Interrupts and waits up to `timeout` for the snapshot to be saved, then kills the process.
@@ -99,9 +120,22 @@ final class EmulatorProcess: @unchecked Sendable {
         while process.isRunning && Date() < deadline {
             Thread.sleep(forTimeInterval: 0.1)
         }
-        if process.isRunning {
-            process.terminate()
-        }
+        // SIGTERM does nothing to one this stuck (see `EmulatorEnding`).
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+}
+
+extension Process {
+    /// `run()` for a process that is to react to signals: on Linux Dispatch's threads block nearly all of them, and
+    /// what they start inherits that.
+    func runWithSignals() throws {
+        #if os(Linux)
+        var none = sigset_t(), before = sigset_t()
+        sigemptyset(&none)
+        pthread_sigmask(SIG_SETMASK, &none, &before)
+        defer { pthread_sigmask(SIG_SETMASK, &before, nil) }
+        #endif
+        try run()
     }
 }
 

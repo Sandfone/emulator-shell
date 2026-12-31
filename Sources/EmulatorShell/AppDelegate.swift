@@ -35,17 +35,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             NSApp.terminate(nil)
             return
         } else if case .external = manager.status(of: avd) {
-            manager.attach(avd)
+            attaching = true
+            Task {
+                defer { attaching = false }
+                let outcome = await manager.attachIfAnswering(avd)
+                if let message = manager.errorMessage { return fail(message) }
+                guard outcome != .shown else { return }
+                guard outcome == .ended else { return NSApp.terminate(nil) }
+                // It was asked for, so once the one that hung is gone it starts anew.
+                while !manager.status(of: avd).isStopped { try? await Task.pause(for: .milliseconds(200)) }
+                manager.start(avd, extraArguments: EmulatorForwarder.forwardable(emulatorArguments))
+                if let message = manager.errorMessage { fail(message) }
+            }
         } else {
             manager.start(avd, extraArguments: EmulatorForwarder.forwardable(emulatorArguments))
         }
         if let message = manager.errorMessage { fail(message) }
     }
 
+    /// Whether the single device is still being looked at, or ended by force to start anew: the question about that
+    /// is no device's window.
+    private var attaching = false
+
     /// Opened for a single device, the app ends with it, unless it is only restarting; otherwise the
     /// manager keeps it running.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        launchAvd != nil && !quitting && !manager.isRestarting
+        launchAvd != nil && !quitting && !manager.isRestarting && !attaching
     }
 
     /// Quitting waits for the emulators to save their snapshots, which takes seconds; the windows go at

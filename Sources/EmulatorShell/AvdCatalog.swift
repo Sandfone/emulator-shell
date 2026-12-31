@@ -383,17 +383,24 @@ struct RunningEmulator: Hashable {
         let folder = Sdk.runningEmulatorsDirectory
         var found: [String: RunningEmulator] = [:]
         for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
-            guard file.hasPrefix("pid_"), file.hasSuffix(".ini"),
-                  let pid = Int32(file.dropFirst("pid_".count).dropLast(".ini".count)),
-                  kill(pid, 0) == 0 || errno == EPERM,
-                  let info = try? IniFile(contentsOf: folder.appendingPathComponent(file)),
-                  let avdId = info["avd.id"]
-            else { continue }
-            found[avdId] = RunningEmulator(pid: pid, avdId: avdId, serialPort: info["port.serial"].flatMap(Int.init),
-                                           grpcPort: info["grpc.port"].flatMap(Int.init), grpcToken: info["grpc.token"],
-                                           usesJwt: info["grpc.jwks"] != nil)
+            guard let emulator = read(folder.appendingPathComponent(file)) else { continue }
+            found[emulator.avdId] = emulator
         }
         return found
+    }
+
+    /// The emulator a `pid_<pid>.ini` tells of, if that process is there.
+    static func read(_ url: URL) -> RunningEmulator? {
+        let file = url.lastPathComponent
+        guard file.hasPrefix("pid_"), file.hasSuffix(".ini"),
+              let pid = Int32(file.dropFirst("pid_".count).dropLast(".ini".count)),
+              kill(pid, 0) == 0 || errno == EPERM,
+              let info = try? IniFile(contentsOf: url),
+              let avdId = info["avd.id"]
+        else { return nil }
+        return RunningEmulator(pid: pid, avdId: avdId, serialPort: info["port.serial"].flatMap(Int.init),
+                               grpcPort: info["grpc.port"].flatMap(Int.init), grpcToken: info["grpc.token"],
+                               usesJwt: info["grpc.jwks"] != nil)
     }
 }
 

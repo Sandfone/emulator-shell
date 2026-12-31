@@ -74,6 +74,7 @@ struct ManagerView: View {
             switch confirmation {
             case let .delete(avd): Button("删除", role: .destructive) { manager.delete(avd) }
             case let .wipe(avd): Button("擦除", role: .destructive) { manager.wipe(avd) }
+            case let .forceStop(avd): Button("强制结束", role: .destructive) { manager.forceStop(avd) }
             case let .removeHost(host): Button("移除", role: .destructive) { manager.removeHost(host) }
             case let .deletePeerAvd(link, avd): Button("删除", role: .destructive) { link.delete(avd) }
             case let .wipePeerAvd(link, avd): Button("擦除", role: .destructive) { link.wipe(avd) }
@@ -83,6 +84,7 @@ struct ManagerView: View {
         } message: { confirmation in
             switch confirmation {
             case .delete, .deletePeerAvd: Text("它的数据和快照会一起删除，无法撤销。系统镜像会保留。")
+            case .forceStop: Text(DeviceManager.forceStopWarning)
             case .removeHost: Text("只从本 App 移除。主机上的模拟器和数据都会保留，正在运行的会继续运行。")
             case .forgetPeer: Text("双方都不能再使用对方的模拟器。那台电脑上的模拟器和数据都会保留。")
             case .wipe, .wipePeerAvd: Text("已安装的应用、账号和快照都会被清除，相当于恢复出厂设置。")
@@ -99,6 +101,7 @@ struct ManagerView: View {
         switch manager.confirmation {
         case let .delete(avd)?: "删除“\(avd.name)”？"
         case let .wipe(avd)?: "擦除“\(avd.name)”的数据？"
+        case let .forceStop(avd)?: "强制结束“\(avd.name)”？"
         case let .removeHost(host)?: "移除“\(host.title)”？"
         case let .deletePeerAvd(link, avd)?: "删除“\(link.known.name)”上的“\(avd.name)”？"
         case let .wipePeerAvd(link, avd)?: "擦除“\(link.known.name)”上“\(avd.name)”的数据？"
@@ -391,6 +394,7 @@ private struct AvdDetail: View {
             Button("正在启动…") {}.buttonStyle(.borderedProminent).disabled(true)
         case .stopping:
             Button("正在停止…") {}.disabled(true)
+            Button("强制结束…") { manager.confirmation = .forceStop(avd) }
         case .running:
             Button { manager.stop(avd) } label: { Label("停止", systemImage: "stop.fill") }
             Button("显示窗口") { manager.showWindow(of: avd) }
@@ -499,6 +503,7 @@ private struct AvdActions: View {
         Button("复制") { manager.duplicate(avd) }
         Button("在 Finder 中显示") { manager.reveal(avd) }
         Divider()
+        if !stopped { Button("强制结束…") { manager.confirmation = .forceStop(avd) } }
         Button("擦除数据…") { manager.confirmation = .wipe(avd) }.disabled(!stopped)
         Button("删除…") { manager.confirmation = .delete(avd) }.disabled(!stopped)
     }

@@ -251,13 +251,13 @@ final class DeviceSession {
         closeStreams()
         if let attached {
             // Whoever started it sees it exit, as when its own window closes; the exit watch ends this session.
-            kill(attached.pid, SIGINT)
+            Task { await attached.end(byForce: false) }
             return
         }
         emulator?.interrupt()
         tasks.append(Task { [weak self] in
             try? await Task.pause(for: .seconds(EmulatorProcess.shutdownTimeout))
-            self?.emulator?.terminate()
+            if !Task.isCancelled { await self?.emulator?.forceEnd() }
         })
     }
 
@@ -283,7 +283,9 @@ final class DeviceSession {
             while sessions.contains(where: { $0.emulator?.isRunning == true }), ContinuousClock.now < deadline {
                 try? await Task.pause(for: .milliseconds(100))
             }
-            sessions.forEach { $0.emulator?.terminate() }
+            await withTaskGroup(of: Void.self) { group in
+                for emulator in sessions.compactMap(\.emulator) { group.addTask { await emulator.forceEnd() } }
+            }
             for session in sessions { await session.savingRecording?.value }
             done()
         }

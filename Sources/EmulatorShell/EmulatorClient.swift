@@ -80,7 +80,7 @@ final class EmulatorClient: Sendable {
     }
 
     /// Whether a TCP connection to `port` on this computer is accepted.
-    private static func isListening(port: Int) -> Bool {
+    static func isListening(port: Int) -> Bool {
         let descriptor = socket(AF_INET, streamSocket, 0)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
@@ -207,6 +207,22 @@ final class EmulatorClient: Sendable {
         options.maxResponseMessageBytes = Self.maxFrameBytes
         options.maxRequestMessageBytes = Self.maxFrameBytes
         return try await controller.getScreenshot(format, options: options).image
+    }
+
+    /// Whether the emulator on `port` answers a call, be it with an error of its own. One that hangs may still have
+    /// its port open.
+    static func answers(port: Int, token: String?, within timeout: Duration) async -> Bool {
+        guard isListening(port: port), let client = try? EmulatorClient(port: port, token: token) else { return false }
+        let connection = Task { try await client.run() }
+        defer { client.shutdown(); connection.cancel() }
+        var options = CallOptions.defaults
+        options.timeout = timeout
+        do {
+            _ = try await client.controller.getStatus(Google_Protobuf_Empty(), options: options)
+            return true
+        } catch let error as RPCError {
+            return ![.unavailable, .deadlineExceeded, .cancelled].contains(error.code)
+        } catch { return false }
     }
 
     func isBooted() async -> Bool {

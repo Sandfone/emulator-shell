@@ -160,7 +160,7 @@ enum RemoteScripts {
 
     /// Starts an emulator that outlives this connection. Its snapshots are left alone: one made with other
     /// graphics can crash it, and a cold boot takes some 20 s.
-    static func start(_ avd: String, on host: RemoteHost) -> String {
+    static func start(_ avd: String, sysdir: String?, on host: RemoteHost) -> String {
         prelude(host) + """
         avd=\(quote(avd))
         fail() { echo "$1" >&2; exit 1; }
@@ -172,7 +172,7 @@ enum RemoteScripts {
         fi
         mkdir -p "$state"
         # Sound comes from Android itself through the mirror, not from the host's speakers.
-        setsid nohup "$sdk/emulator/emulator" -avd "$avd" -no-window -no-boot-anim -audio none -no-snapshot -gpu host > "$state/$avd.log" 2>&1 < /dev/null &
+        setsid nohup "$sdk/emulator/emulator" -avd "$avd" -no-window -no-boot-anim -audio none -no-snapshot -gpu host \(EmulatorProcess.linuxArguments(sysdir: sysdir).joined(separator: " ")) > "$state/$avd.log" 2>&1 < /dev/null &
         echo $! > "$state/$avd.pid"
         exit 0
 

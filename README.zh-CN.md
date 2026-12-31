@@ -71,7 +71,7 @@ Android Studio、Flutter 和 `android` CLI 都运行 SDK 中的 `emulator/emulat
 |---|---|
 | 列出 AVD | `~/.android/avd/*.ini` 及各 AVD 的 `config.ini`；App 每次变为活跃时重新读取 |
 | 运行状态 | 本 App 的会话，加上模拟器写入 `~/Library/Caches/TemporaryItems/avd/running` 的 `pid_*.ini` 文件，因此在别处启动的模拟器也会显示 |
-| 显示在别处启动的设备 | **在本 App 中显示** 把设备窗口连接到其 `pid_*.ini` 中的 `grpc.port`（若 Studio 设置了 `grpc.token`，则将其作为 bearer token；不支持使用 `-grpc-use-jwt` 的模拟器）。关闭该窗口只会断开设备；**停止** 用 SIGINT 将其关闭。声音仍由启动它的程序播放。对已在别处运行的设备执行 `EmulatorShell <avd>` 效果相同 |
+| 显示在别处启动的设备 | **在本 App 中显示** 把设备窗口连接到其 `pid_*.ini` 中的 `grpc.port`（若 Studio 设置了 `grpc.token`，则将其作为 bearer token；不支持使用 `-grpc-use-jwt` 的模拟器）。关闭该窗口只会断开设备；**停止** 用 SIGINT 将其关闭，90 秒后还没退出就强制结束（先 SIGTERM，再 SIGKILL）；**强制结束…** 会立即这样做。对已经卡死的设备不会一直等，App 会说明它没有响应，并可以当场强制结束。声音仍由启动它的程序播放。对已在别处运行的设备执行 `EmulatorShell <avd>` 效果相同 |
 | 切换到启动它的 App | 在模拟器进程及其祖先进程中找到最近的一个普通 App（Android Studio、终端、模拟器自带的窗口）并激活；如果是另一个 Emulator Shell，还会通过分布式通知请它把该设备的窗口调到前面 |
 | 启动 / 冷启动 | `emulator -avd <id> -no-window -gpu host -grpc <port>`（冷启动加 `-no-snapshot-load`） |
 | 新建 | `avdmanager create avd -n <id> -k <image> -d <device> -c <sd>M`，然后把表单中的值写入 `config.ini` |
@@ -221,6 +221,7 @@ Android 自身的展开动画（屏幕从铰链处亮起、图标从中间向外
 - 配对时两台电脑显示同一组六位数字，由被使用的那台点“允许”。配对是双向的：双方都能使用对方共享的模拟器。在任何一边“取消配对”，那一边就不再接受对方。
 - 连接是双向验证证书的 TLS，走 TCP 47613 端口（被占用时换一个）；防火墙需要放行它。每台电脑第一次使用时生成自己的证书，放在 `~/Library/Application Support/EmulatorShell/peer`，用它的 SHA-256 作为身份。没有配对的电脑只能打招呼和请求配对。协议见 `Sources/EmulatorShell/PeerProtos/peer.proto`，发现用 DNS-SD（`_emulator-shell._tcp`）。
 - 别人启动的模拟器在这台电脑上没有窗口、没有声音输出，在自己的管理器里则显示为由其他程序启动，可以随时打开窗口；退出 App 后它继续运行。
+- 运行模拟器的那台电脑会盯着它开机（`BootWatch.swift`）：Android 的显示服务崩溃了 3 次，或者 5 分钟还没开完机，两边都会说明原因，不再一直等。Android 17 的 x86_64 镜像（实测 API 37.2）在 Linux 的 37.3 版模拟器上就会这样，因为它的默认设置缺少镜像需要的一项功能；在 Linux 上启动 API 36 及以上的镜像时，App 会打开它（`-feature GLDirectMem,HasSharedSlotsHostMemoryAllocator`）。
 - 模拟器的 adb 端口不对局域网开放，而是经上述连接转发到使用方从 15555 起的本地端口。它在那里就是一台普通的 adb 设备：Android Studio、`adb install` 和调试器都可以直接用，投屏方式与[物理设备](#物理设备)相同，声音取自正在播放的 App（`audio_source=playback`，Android 13+）。
 - 模拟器只信任启动它的电脑的 adb 密钥。使用方的密钥经过连接时，运行模拟器的电脑会认出它，并在模拟器弹出“允许 USB 调试”时只为这一把密钥点允许。如果那台电脑的 adb 服务是用 `sudo` 启动的，它自己也不被信任，就要在模拟器的窗口里手动允许。
 

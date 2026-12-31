@@ -371,9 +371,10 @@ final class RemoteHostLink {
             return
         }
         starting[avd] = Date()
+        let sysdir = avds.first { $0.id == avd }?.config["image.sysdir.1"]
         Task {
             do {
-                _ = try await shell.run(RemoteScripts.start(avd, on: host), timeout: .seconds(20))
+                _ = try await shell.run(RemoteScripts.start(avd, sysdir: sysdir, on: host), timeout: .seconds(20))
             } catch {
                 starting[avd] = nil
                 onError?("“\(name(avd))”没有启动：\(error.localizedDescription)")

@@ -28,7 +28,7 @@ private extension PeerLink {
         if busy.contains(avd.id) { return "正在处理…" }
         switch avd.state {
         case .booting: return "正在启动…"
-        case .running: return "正在连接…"
+        case .running: return avd.failure.isEmpty ? "正在连接…" : "无法使用"
         case .stopping: return "正在停止…"
         default: return avd.failure.isEmpty ? nil : "启动失败"
         }
@@ -228,7 +228,7 @@ struct PeerEmulatorDetail: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(avd.name).font(.system(size: 24, weight: .bold)).textSelection(.enabled)
                     HStack(spacing: 7) {
-                        if !idle, link.state == .online { ProgressView().controlSize(.small) }
+                        if !idle, link.state == .online, avd.state != .running || avd.failure.isEmpty { ProgressView().controlSize(.small) }
                         Text(status).font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -276,6 +276,7 @@ struct PeerEmulatorDetail: View {
         switch avd.state {
         case .booting: return "正在“\(link.known.name)”上启动…"
         case .running:
+            if !avd.failure.isEmpty { return "已启动，但是无法使用" }
             return manager.phones.device(link.deviceId(avd.id))?.state == .unauthorized
                 ? "正在让模拟器信任这台电脑…" : "已启动，正在连接 adb…"
         case .stopping: return "正在停止…"

@@ -84,7 +84,7 @@ final class PeerHost: PeerBackend {
             default: .running
             }
             if case .external = status { $0.external = phases[avd.id] == nil && !startedHere.contains(avd.id) }
-            $0.failure = failures[avd.id] ?? ""
+            $0.failure = manager.bootProblems[avd.id] ?? failures[avd.id] ?? ""
         }
     }
 
@@ -145,17 +145,26 @@ final class PeerHost: PeerBackend {
 
     func edit(_ id: String, _ form: PeerAvdForm) throws {
         try manager.apply(try check(form, mode: .edit(id)), to: try stoppedAvd(id), creating: false)
+        forgetFailure(id)
         manager.reload()
     }
 
     func delete(_ id: String) async throws {
         _ = try await Sdk.run("avdmanager", ["delete", "avd", "-n", try stoppedAvd(id).id])
+        forgetFailure(id)
         manager.reload()
     }
 
     func wipe(_ id: String) throws {
         manager.eraseData(of: try stoppedAvd(id))
+        forgetFailure(id)
         manager.reload()
+    }
+
+    /// It was about the emulator as it was before.
+    private func forgetFailure(_ id: String) {
+        failures[id] = nil
+        manager.bootProblems[id] = nil
     }
 
     func download(image package: String) throws {
@@ -172,7 +181,9 @@ final class PeerHost: PeerBackend {
         phases[id] = (.booting, Date())
         startedHere.insert(id)
         Log.info("a peer started \(id)")
-        Task { await self.followBoot(id) }
+        Task {
+            await manager.watchBoot(id) { if phases[id]?.phase == .booting { phases[id] = nil } }
+        }
     }
 
     private func exited(_ id: String) {
@@ -180,25 +191,6 @@ final class PeerHost: PeerBackend {
         phases[id] = nil
         startedHere.remove(id)
         manager.reload()
-    }
-
-    /// Asks the emulator itself: this computer's adb may not be let in (see `adbKeyOffered`).
-    private func followBoot(_ id: String) async {
-        var client: EmulatorClient?, connection: Task<Void, Error>?
-        defer { client?.shutdown(); connection?.cancel() }
-        while let phase = phases[id], phase.phase == .booting {
-            if client == nil, let port = manager.running(id)?.grpcPort, let made = try? EmulatorClient(port: port) {
-                client = made
-                connection = Task { try await made.run() }
-            }
-            if await client?.isBooted() == true {
-                if phases[id]?.phase == .booting { phases[id] = nil }
-                return
-            }
-            // It may still get there; what it does then shows as running.
-            if -phase.since.timeIntervalSinceNow > 300 { phases[id] = nil; return }
-            try? await Task.pause(for: .seconds(1))
-        }
     }
 
     func stop(_ id: String) throws {
@@ -211,14 +203,11 @@ final class PeerHost: PeerBackend {
         guard phases[id]?.phase != .stopping else { return }
         phases[id] = (.stopping, Date())
         manager.stop(avd)
-        let pid = manager.running(id)?.pid
         Task {
             while phases[id]?.phase == .stopping {
                 if manager.status(of: avd).isStopped { return phases[id] = nil }
-                if let since = phases[id]?.since, -since.timeIntervalSinceNow > Double(EmulatorProcess.shutdownTimeout) {
-                    if let pid, manager.running(id)?.pid == pid { kill(pid, SIGTERM) }
-                    phases[id] = nil
-                }
+                // By then the manager has tried by force too.
+                if let since = phases[id]?.since, -since.timeIntervalSinceNow > Double(EmulatorProcess.shutdownTimeout + 15) { phases[id] = nil }
                 try? await Task.pause(for: .milliseconds(500))
             }
         }

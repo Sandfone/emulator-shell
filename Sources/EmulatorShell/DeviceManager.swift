@@ -41,12 +41,13 @@ final class DeviceManager {
     }
 
     enum Confirmation: Identifiable {
-        case delete(Avd), wipe(Avd), removeHost(RemoteHost)
+        case delete(Avd), wipe(Avd), forceStop(Avd), removeHost(RemoteHost)
         case deletePeerAvd(PeerLink, PeerAvd), wipePeerAvd(PeerLink, PeerAvd), forgetPeer(PeerLink)
         var id: String {
             switch self {
             case let .delete(avd): "delete-\(avd.id)"
             case let .wipe(avd): "wipe-\(avd.id)"
+            case let .forceStop(avd): "force-\(avd.id)"
             case let .removeHost(host): "host-\(host.id)"
             case let .deletePeerAvd(link, avd): "delete-\(link.id)-\(avd.id)"
             case let .wipePeerAvd(link, avd): "wipe-\(link.id)-\(avd.id)"
@@ -56,6 +57,12 @@ final class DeviceManager {
     }
 
     var avds: [Avd] = []
+    /// Why emulators started without a window do not get through their boot, by AVD (see `watchBoot`).
+    var bootProblems: [String: String] = [:]
+    /// Pids of the emulators being ended that no window here started, by AVD (see `EmulatorEnding`).
+    var ending: [String: Int32] = [:]
+    /// AVDs being looked at before their window opens.
+    @ObservationIgnored private var attaching: Set<String> = []
     /// Phones and tablets connected over USB or Wi-Fi.
     let phones: PhysicalDeviceStore
     /// Other computers whose emulators are shown here.
@@ -299,7 +306,9 @@ final class DeviceManager {
         case .booting: return .booting
         case .running: return .running(serial: external[avd.id]?.serial)
         case .stopping: return .stopping
-        case .stopped, nil: return external[avd.id].map { .external(serial: $0.serial) } ?? .stopped
+        case .stopped, nil:
+            guard let running = external[avd.id] else { return .stopped }
+            return ending[avd.id] == running.pid ? .stopping : .external(serial: running.serial)
         }
     }
 
@@ -419,26 +428,49 @@ final class DeviceManager {
         return nil
     }
 
+    enum Attachment { case shown, failed, stuck, ended }
+
     /// Shows a device another program runs in a window of this app, over its gRPC port. Closing the window
     /// leaves the device running.
-    func attach(_ avd: Avd) {
-        guard case .external = status(of: avd), let running = external[avd.id] else { return }
+    func attach(_ avd: Avd) { Task { await attachIfAnswering(avd) } }
+
+    /// For one that hangs, offers to end it instead: a window would only wait for it.
+    @discardableResult
+    func attachIfAnswering(_ avd: Avd) async -> Attachment {
+        guard case .external = status(of: avd), let running = external[avd.id] else { return .failed }
         // Another Emulator Shell already shows it in a window like this one: a second would only repeat it.
         if isInOtherEmulatorShell(avd) {
             showInOwner(avd)
-            return
+            return .shown
         }
         if let problem = attachProblem(avd) {
             errorMessage = "无法在本 App 中显示“\(avd.name)”：\(problem)"
-            return
+            return .failed
         }
+        guard attaching.insert(avd.id).inserted else { return .failed }
+        defer { attaching.remove(avd.id) }
+        if await running.isStuck() {
+            Log.error("\(avd.id) (pid \(running.pid)) does not answer on its gRPC port")
+            let alert = NSAlert()
+            alert.messageText = "“\(avd.name)”没有响应"
+            alert.informativeText = Self.stuckWarning
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "强制结束").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return .stuck }
+            end(running, byForce: true)
+            return .ended
+        }
+        // It may have been stopped, or shown, meanwhile.
+        guard case .external = status(of: avd), external[avd.id]?.pid == running.pid else { return .failed }
         if avd.config["hw.keyboard"] != "yes" {
             note = "这台设备没开键盘输入（hw.keyboard），按键和文字输入到不了它；由本 App 启动时会自动开启。"
         }
         do {
             register(try DeviceSession(avd: avd, attachingTo: running, cascade: sessions.count))
+            return .shown
         } catch {
             errorMessage = "无法在本 App 中显示“\(avd.name)”：\(error.localizedDescription)"
+            return .failed
         }
     }
 
@@ -531,7 +563,7 @@ final class DeviceManager {
         if let session = sessions[avd.id] {
             session.stop()
         } else if let running = external[avd.id] {
-            kill(running.pid, SIGINT)
+            end(running, byForce: false)
         }
     }
 

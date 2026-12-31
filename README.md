@@ -151,7 +151,7 @@ script) is rewritten on opening the manager.
 |---|---|
 | List AVDs | `~/.android/avd/*.ini` and each AVD's `config.ini`; re-read whenever the app becomes active |
 | Running status | this app's sessions, plus `pid_*.ini` files emulators write to `~/Library/Caches/TemporaryItems/avd/running`, so emulators started elsewhere show up too |
-| Show a device started elsewhere | **在本 App 中显示** connects a device window to the `grpc.port` in its `pid_*.ini` (with `grpc.token` as a bearer token when Studio set one; emulators that use `-grpc-use-jwt` are not supported). Closing that window only lets go of the device; **停止** shuts it down with SIGINT. Its sound stays with the program that started it. `EmulatorShell <avd>` for a device already running elsewhere does the same |
+| Show a device started elsewhere | **在本 App 中显示** connects a device window to the `grpc.port` in its `pid_*.ini` (with `grpc.token` as a bearer token when Studio set one; emulators that use `-grpc-use-jwt` are not supported). Closing that window only lets go of the device; **停止** shuts it down with SIGINT, and by force (SIGTERM, then SIGKILL) if it is still there after 90 s; **强制结束…** does that at once. One that hangs is not waited for: the app says so and offers to end it. Its sound stays with the program that started it. `EmulatorShell <avd>` for a device already running elsewhere does the same |
 | Switch to the app that started it | the nearest of the emulator process and its ancestors that is a regular app (Android Studio, Terminal, the emulator's own window), activated; another Emulator Shell is also asked over a distributed notification to bring that device's window forward |
 | Start / cold boot | `emulator -avd <id> -no-window -gpu host -grpc <port>` (`-no-snapshot-load` for cold boot) |
 | Create | `avdmanager create avd -n <id> -k <image> -d <device> -c <sd>M`, then the form's values written into `config.ini` |
@@ -519,6 +519,10 @@ be created, edited, wiped, deleted, started and stopped, and system images downl
 - An emulator started by another computer has no window and no sound output where it runs. The manager there
   shows it as started by another program, its window can be opened at any time, and it keeps running after the
   app quits.
+- The computer that runs it watches its boot (`BootWatch.swift`): when Android's display service has crashed three
+  times, or the boot takes over five minutes, both computers say so instead of waiting on. Android 17's x86_64 images
+  (seen with API 37.2) do that on emulator 37.3 for Linux, whose defaults lack a feature they need; for API 36 and up
+  the app turns it on there (`-feature GLDirectMem,HasSharedSlotsHostMemoryAllocator`).
 - An emulator's adb port is not opened to the network but forwarded over that connection to a local port from
   15555 on. There it is an ordinary adb device: Android Studio, `adb install` and debuggers use it directly, it
   is mirrored like a [physical device](#physical-devices), and its sound is taken from the playing apps
