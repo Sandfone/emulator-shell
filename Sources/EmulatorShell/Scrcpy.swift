@@ -551,9 +551,6 @@ private final class ScrcpyConnection: @unchecked Sendable {
         let process = Process()
         process.executableURL = Adb.executable
         process.arguments = ["-s", serial, "shell"] + arguments
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
         process.standardInput = FileHandle.nullDevice
         let collector = LineSplitter { [weak self] line in
             guard let self else { return }
@@ -568,13 +565,18 @@ private final class ScrcpyConnection: @unchecked Sendable {
             self.lock.unlock()
             if refused { self.onEvent?(.inputRefused) }
         }
-        output.fileHandleForReading.readabilityHandler = { collector.append($0.availableData) }
+        let output = PipeReader { collector.append($0) }
+        process.standardOutput = output.pipe
+        process.standardError = output.pipe
         process.terminationHandler = { [weak self] _ in
-            output.fileHandleForReading.readabilityHandler = nil
+            output.finish()
             guard let self else { return }
             self.finish(self.isStopped ? nil : "scrcpy-server 退出了")
         }
-        try process.run()
+        do { try process.run() } catch {
+            output.finish()
+            throw error
+        }
         lock.lock(); server = process; lock.unlock()
     }
 

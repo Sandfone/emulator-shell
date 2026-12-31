@@ -131,19 +131,16 @@ enum Sdk {
         process.executableURL = Self.tool(tool)
         process.arguments = arguments
         process.environment = toolEnvironment
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
         let stdin = Pipe()
         process.standardInput = stdin
-        let collector = OutputCollector(onLine: onLine)
-        output.fileHandleForReading.readabilityHandler = { handle in collector.append(handle.availableData) }
+        let collector = OutputCollector(onLine: onLine), output = PipeReader { collector.append($0) }
+        process.standardOutput = output.pipe
+        process.standardError = output.pipe
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
                 process.terminationHandler = { process in
-                    output.fileHandleForReading.readabilityHandler = nil
-                    collector.append(output.fileHandleForReading.readDataToEndOfFile())
+                    output.finish()
                     let text = collector.text
                     if process.terminationStatus == 0 {
                         continuation.resume(returning: text)
@@ -159,6 +156,7 @@ enum Sdk {
                     if let input { stdin.fileHandleForWriting.write(Data(input.utf8)) }
                     try? stdin.fileHandleForWriting.close()
                 } catch {
+                    output.finish()
                     continuation.resume(throwing: error)
                 }
             }

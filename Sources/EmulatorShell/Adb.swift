@@ -235,16 +235,11 @@ final class AdbDeviceTracker: @unchecked Sendable {
         let process = Process()
         process.executableURL = Adb.executable
         process.arguments = ["track-devices", "-l"]
-        let output = Pipe()
-        process.standardOutput = output
+        let output = PipeReader { [weak self] in self?.received($0) }
+        process.standardOutput = output.pipe
         process.standardError = FileHandle.nullDevice
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { return }
-            self?.received(data)
-        }
         process.terminationHandler = { [weak self] _ in
-            output.fileHandleForReading.readabilityHandler = nil
+            output.finish()
             self?.ended()
         }
         do {
@@ -252,6 +247,7 @@ final class AdbDeviceTracker: @unchecked Sendable {
             self.process = process
             buffer = Data()
         } catch {
+            output.finish()
             Log.error("cannot run adb track-devices: \(error)")
         }
     }
