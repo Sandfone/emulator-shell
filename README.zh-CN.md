@@ -254,7 +254,9 @@ Linux 版与 macOS 版在同一个 Swift 包里：互联协议、配对、AVD、
 - **物理设备**：USB 和 Wi‑Fi，可用二维码或配对码配对。
 - **Android SDK**：没有时可以直接安装，有多份时可以选择。
 
-没有的：让 Android Studio 和 Flutter 在本应用里打开设备的 SDK 转发器，以及命令行工具。
+- **从 Android Studio、Flutter 和终端打开**：SDK 转发器在管理器的菜单里（“让 Android Studio 等工具使用 Emulator Shell…”），作用和 Mac 版一样；`emulator-shell <avd> [模拟器参数…]` 随安装包一起装好。
+
+Linux 版只有一个进程，所以 `emulator-shell <avd>` 会把设备交给它（没在运行就先启动，不打开管理器窗口），自己等到模拟器结束才退出，供启动它的工具判断（`Linux/Launches.swift`）。这样启动的设备，关闭窗口、按 Ctrl+C 或结束这条命令都会停止它；原本就在运行的只显示窗口。转发脚本用 bash 写成，不改动无窗口运行的声音设置，记录和 App 自己的日志放在一起。投屏时从外部关闭模拟器（Android Studio 的停止按钮、`adb emu kill`），它存完盘会卡住；App 发现它的 gRPC 端口关闭后，会在存盘完成 8 秒后结束它。
 
 安装：下载 `EmulatorShell-<version>-amd64.deb`，在它所在的文件夹运行下面这行，之后从应用列表打开 Emulator Shell。卸载用 `sudo apt remove emulator-shell`，模拟器和设置都会保留。
 
@@ -276,7 +278,7 @@ swift run EmulatorShell
 - `scripts/make-deb.sh` 在 Ubuntu 上构建安装包 `dist/EmulatorShell-<version>-<arch>.deb`，版本号与其他系统一样为 1.0.<提交数>，也可以作为参数给出。Swift 的库链接进程序里，所以安装的电脑不需要 Swift；GTK 和 GStreamer 用系统的，由 apt 一起装上。安装包只能装在构建它的那一版或更新的 Ubuntu 上。
 - 要让其他电脑连进来，防火墙需放行 TCP 47613：`sudo ufw allow 47613/tcp`，装了安装包也可以写 `sudo ufw allow EmulatorShell`。安装包不会自己改防火墙。
 - 找其他电脑靠系统的 Avahi 服务。
-- 本机和其他电脑的模拟器都经 scrcpy 投屏：鼠标是手指，右键返回，中键回主屏幕，按住 Ctrl 拖动是双指缩放；键盘直接输入，Ctrl+V 把电脑的剪贴板粘贴到设备。把 APK 拖进窗口会安装，其他文件存到“下载”。关闭窗口不会停止模拟器。
+- 本机和其他电脑的模拟器都经 scrcpy 投屏：鼠标是手指，右键返回，中键回主屏幕，按住 Ctrl 拖动是双指缩放；键盘直接输入，Ctrl+V 把电脑的剪贴板粘贴到设备。把 APK 拖进窗口会安装，其他文件存到“下载”。关闭窗口不会停止模拟器（用命令或从 Android Studio 启动的除外）。
 - 移动和缩放窗口由桌面完成（Wayland 不让 App 自己来），所以缩放时不会吸附到特定大小。设备上方的空白不接收指针，标题栏要从设备顶部唤出。窗口按钮按桌面设置的位置显示，没有最大化。
 - 视频、声音和录屏都用系统的 GStreamer，程序运行时才加载；安装包会一起装上，否则：`sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav`。
 - 截图存到“图片”文件夹，录屏存到“视频”文件夹。

@@ -23,9 +23,7 @@ enum EmulatorForwarder {
     private static var real: URL { folder.appendingPathComponent("emulator.real") }
 
     /// This executable, where the forwarder points.
-    static var appPath: String {
-        (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath().path
-    }
+    static let appPath = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath().path
 
     static var state: State {
         let head = (try? FileHandle(forReadingFrom: launcher)).flatMap { try? $0.read(upToCount: 4096) } ?? Data()
@@ -71,6 +69,39 @@ enum EmulatorForwarder {
         Log.info("restored the SDK's emulator in \(folder.path)")
     }
 
+    #if os(Linux)
+    private static var script: String { script(opening: appPath) }
+    static func script(opening app: String) -> String {
+        """
+        #!/bin/bash
+        \(marker), installed by \(app).
+        # Device launches open in Emulator Shell; everything else runs the original emulator, emulator.real.
+        # Remove it from Emulator Shell's menu, or move emulator.real back over this file.
+        app="\(app)"
+        real="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/emulator.real"
+        log=~/\(logFile)
+        { mkdir -p "${log%/*}" && printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$log"; } 2>/dev/null
+        [[ -n $\(passThroughVariable) || ! -x $app ]] && exec "$real" "$@"
+        avd=""
+        rest=()
+        args=("$@")
+        for (( i = 0; i < ${#args[@]}; i++ )); do
+          case ${args[i]} in
+            -qemu) rest+=("${args[@]:i}"); break ;;
+            -avd) avd=${args[++i]} ;;
+            @*) avd=${args[i]#@} ;;
+            -no-window|-list-avds|-version|-help*|-accel-check|-snapshot-list|-check-snapshot-loadable|-read-only) exec "$real" "$@" ;;
+            *) rest+=("${args[i]}") ;;
+          esac
+        done
+        [[ -z $avd ]] && exec "$real" "$@"
+        exec "$app" "$avd" "${rest[@]}"
+
+        """
+    }
+    /// Beside the app's own log, in the home folder.
+    private static let logFile = (HostPlatform.logFile as NSString).deletingLastPathComponent + "/EmulatorShell-forwarder.log"
+    #else
     private static var script: String {
         """
         #!/bin/zsh
@@ -110,6 +141,7 @@ enum EmulatorForwarder {
 
         """
     }
+    #endif
 
     /// The emulator arguments a launcher passed that this app can hand on. It runs the emulator without
     /// a window and with its own gRPC port and GPU mode, so those flags (and Studio's tool-window ones) go.
@@ -126,6 +158,14 @@ enum EmulatorForwarder {
         }
         return result
     }
+
+    /// Whether they say what to do with the sound, which is then left to the emulator.
+    static func choosesAudio(_ arguments: [String]) -> Bool {
+        arguments.contains { ["-audio", "-no-audio", "-noaudio"].contains($0) }
+    }
+
+    /// What a device started with these is restarted with: not to be wiped once more.
+    static func again(_ arguments: [String]) -> [String] { arguments.filter { $0 != "-wipe-data" } }
 
     // MARK: - Command-line tool
 

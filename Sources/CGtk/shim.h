@@ -22,6 +22,16 @@ static inline GtkListBox *es_list(gpointer object) { return GTK_LIST_BOX(object)
 static inline GtkListBoxRow *es_row(gpointer object) { return GTK_LIST_BOX_ROW(object); }
 static inline GtkScrolledWindow *es_scrolled(gpointer object) { return GTK_SCROLLED_WINDOW(object); }
 static inline GApplication *es_application(gpointer object) { return G_APPLICATION(object); }
+/// `launcher`: only hands a command to the app that runs already.
+static inline GApplicationFlags es_application_flags(gboolean launcher) {
+    return launcher ? G_APPLICATION_HANDLES_COMMAND_LINE | G_APPLICATION_IS_LAUNCHER : G_APPLICATION_HANDLES_COMMAND_LINE;
+}
+static inline GApplicationCommandLine *es_command_line(gpointer object) { return G_APPLICATION_COMMAND_LINE(object); }
+/// Tells the one who gave the command, and has it end as failed.
+static inline void es_command_line_fail(gpointer line, const char *why) {
+    g_application_command_line_printerr(G_APPLICATION_COMMAND_LINE(line), "%s\n", why);
+    g_application_command_line_set_exit_status(G_APPLICATION_COMMAND_LINE(line), 1);
+}
 static inline GtkApplication *es_gtk_application(gpointer object) { return GTK_APPLICATION(object); }
 static inline AdwApplicationWindow *es_adw_window(gpointer object) { return ADW_APPLICATION_WINDOW(object); }
 static inline AdwToolbarView *es_toolbar(gpointer object) { return ADW_TOOLBAR_VIEW(object); }

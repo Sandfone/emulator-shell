@@ -27,7 +27,11 @@ struct MirrorTarget {
 final class LocalEmulator {
     let avd: Avd
     let running: () -> RunningEmulator?, restart: () -> Void
-    init(_ avd: Avd, running: @escaping () -> RunningEmulator?, restart: @escaping () -> Void) { (self.avd, self.running, self.restart) = (avd, running, restart) }
+    /// Whether the command that started it decided about its sound.
+    let ownSound: () -> Bool
+    init(_ avd: Avd, running: @escaping () -> RunningEmulator?, restart: @escaping () -> Void, ownSound: @escaping () -> Bool) {
+        (self.avd, self.running, self.restart, self.ownSound) = (avd, running, restart, ownSound)
+    }
 }
 
 /// A device's screen in a window of its own, with the mouse as its finger and the keyboard as its keyboard. The picture
@@ -970,7 +974,7 @@ final class DeviceWindow {
         emulatorSound.plays = options.audio
         connections = [Task.detached { try? await client.run() }]
         // With the microphone the emulator plays its sound itself.
-        if !microphone {
+        if !microphone, !emulator.ownSound() {
             let sound = self.sound, target = emulatorSound
             connections.append(Task.detached {
                 while !Task.isCancelled {

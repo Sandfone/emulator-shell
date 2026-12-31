@@ -379,7 +379,7 @@ final class DeviceManager {
             register(session)
             session.onRestart = { [weak self, weak session] in
                 guard let self, let session else { return }
-                self.restarting[avd.id] = extraArguments
+                self.restarting[avd.id] = EmulatorForwarder.again(extraArguments)
                 session.stop()
             }
             note = notes.isEmpty ? nil : notes.joined(separator: "\n")

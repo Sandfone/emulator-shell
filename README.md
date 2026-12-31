@@ -587,8 +587,16 @@ installer are the same code, and the windows are written anew with GTK 4 and lib
 - **Physical devices** over USB and Wi-Fi, paired with a QR code or a pairing code.
 - **Android SDK**: installs one if there is none, or chooses among several.
 
-Not there: the [SDK forwarder](#using-it-from-android-studio-flutter-and-the-command-line) that has Android Studio and Flutter open
-devices in this app, and the command line tool.
+- **From Android Studio, Flutter and the terminal**: the [SDK forwarder](#using-it-from-android-studio-flutter-and-the-command-line)
+  is in the manager's menu, 让 Android Studio 等工具使用 Emulator Shell…, and `emulator-shell <avd> [emulator arguments]` comes
+  with the package.
+
+The app is one process, so there `emulator-shell <avd>` hands the device to it, starting it without the manager's window if
+need be, and stays until the emulator has ended, which launchers watch for (`Linux/Launches.swift`). Closing the window of a
+device started this way stops it, as do Ctrl+C and ending the command; one that ran already is only shown. The forwarder
+script is written for bash, leaves the sound of headless runs alone, and logs beside the app's own log. An emulator that is
+shut down from outside while its screen is mirrored (Android Studio's stop button, `adb emu kill`) hangs once it has saved
+its state; the app sees its gRPC port close and ends it 8 seconds after the state is saved.
 
 To install it, download `EmulatorShell-<version>-amd64.deb`, run this in its folder, and open Emulator Shell from the
 list of apps. `sudo apt remove emulator-shell` removes it and leaves the emulators and settings.

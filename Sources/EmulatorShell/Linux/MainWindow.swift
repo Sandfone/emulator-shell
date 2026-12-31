@@ -34,8 +34,14 @@ final class MainWindow {
     final class Shown {
         var windows: Set<String> = []
         var recording: Set<String> = []
+        /// The emulators that commands started, by AVD.
+        var launched: [String: Launch] = [:]
     }
     let shown = Shown()
+    /// The AVDs that commands found running and only showed.
+    var visited: Set<String> = []
+    /// How many commands wait for an emulator to stop first.
+    var waiting = 0
     static let phoneHelp = "phone-help"
     /// The sidebar's rows, in order; nil for headings.
     private var rows: [String?] = []
@@ -50,8 +56,11 @@ final class MainWindow {
         gtk_window_set_default_size(es_window(window), 1120, 720)
         gtk_widget_set_size_request(window, 820, 480)
         build()
-        // The devices' windows go with it; the emulators stay.
-        Gtk.on(window, "destroy") { App.shared.quit() }
+        // Closed, it takes the app and the devices' windows with it, and the emulators stay; but the app remains for
+        // devices that commands opened.
+        gtk_window_set_hide_on_close(es_window(window), 1)
+        Gtk.on(window, "hide") { App.shared.quitIfUnused() }
+        Gtk.follow { [weak self] in self?.followLaunches() }
         Gtk.follow { [weak self] in self?.fillSidebar() }
         Gtk.follow { [weak self] in if let self { self.select(self.choice.tag) } }
         Gtk.follow { [weak self] in self?.fillContent() }
@@ -71,6 +80,7 @@ final class MainWindow {
     }
 
     func present() { gtk_window_present(es_window(window)) }
+    var isPresented: Bool { gtk_widget_get_visible(window) != 0 }
 
     private func build() {
         gtk_widget_add_css_class(sidebar, "navigation-sidebar")
@@ -89,6 +99,7 @@ final class MainWindow {
         adw_header_bar_pack_start(es_header(leftHeader), add)
         adw_header_bar_pack_end(es_header(leftHeader), Gtk.menuButton("open-menu-symbolic", "菜单", [
             .init("通过 Wi-Fi 配对手机…") { [weak self] in self?.showPhonePairing() }, .init("Android SDK…") { [weak self] in self?.showSdks() },
+            .init("让 Android Studio 等工具使用 Emulator Shell…") { [weak self] in self?.showForwarder() },
         ]))
         adw_toolbar_view_add_top_bar(es_toolbar(left), leftHeader)
         adw_toolbar_view_set_content(es_toolbar(left), Gtk.scrolled(sidebar))
@@ -258,7 +269,7 @@ final class MainWindow {
         mirror(avd, link)
     }
 
-    private func mirror(_ avd: Avd) {
+    func mirror(_ avd: Avd) {
         let manager = self.manager
         show(MirrorTarget(id: "local:\(avd.id)", name: avd.name,
                           phase: {
@@ -271,7 +282,8 @@ final class MainWindow {
                           },
                           serial: { manager.running(avd.id)?.serial }, problem: { manager.bootProblems[avd.id] },
                           frames: { SkinStore.shared.loadAll(avd, then: $0) }, category: manager.category(of: avd),
-                          emulator: LocalEmulator(avd, running: { manager.running(avd.id) }, restart: { manager.restart(avd) })))
+                          emulator: LocalEmulator(avd, running: { manager.running(avd.id) }, restart: { manager.restart(avd) },
+                                                  ownSound: { manager.choosesAudio(avd.id) })))
     }
 
     func mirror(_ avd: PeerAvd, _ link: PeerLink) {
@@ -311,6 +323,7 @@ final class MainWindow {
         let mirror = DeviceWindow(application: application, target: target, phones: manager.phones) { [weak self] in
             self?.mirrors[id] = nil
             self?.shown.windows.remove(id)
+            self?.left(id)
         }
         mirror.onRecording = { [weak self] in if $0 { self?.shown.recording.insert(id) } else { self?.shown.recording.remove(id) } }
         mirrors[id] = mirror
@@ -341,7 +354,9 @@ final class MainWindow {
     @discardableResult
     func alert(_ heading: String, _ body: String, _ answers: [(id: String, title: String, look: AdwResponseAppearance)],
                extra: Widget? = nil, then done: @escaping @MainActor (String) -> Void) -> Widget {
-        Self.alert(over: window, heading, body, answers, extra: extra, then: done)
+        // Only a device a command opened may be there.
+        if !isPresented { present() }
+        return Self.alert(over: window, heading, body, answers, extra: extra, then: done)
     }
 
     @discardableResult

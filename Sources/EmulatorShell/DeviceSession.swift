@@ -802,8 +802,7 @@ final class DeviceSession {
         // The emulator's own sound output can deadlock it (see `DeviceAudio`), so this app plays the sound,
         // unless the arguments passed along already say what to do with it. Only the emulator's own audio
         // reaches the Mac's microphone, so a device that uses it runs with that, and takes the risk.
-        let audioOptions: Set<String> = ["-audio", "-no-audio", "-noaudio"]
-        let choosesAudio = !extraArguments.contains(where: audioOptions.contains)
+        let choosesAudio = !EmulatorForwarder.choosesAudio(extraArguments)
         let usesMicrophone = choosesAudio && Self.usesMicrophone(avd)
         if choosesAudio && !usesMicrophone { audio = DeviceAudio() }
         let audioArguments = !choosesAudio ? [] : usesMicrophone ? ["-audio", "coreaudio", "-allow-host-audio"] : ["-audio", "none"]

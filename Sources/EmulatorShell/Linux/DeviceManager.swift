@@ -47,6 +47,8 @@ final class DeviceManager {
     @ObservationIgnored private(set) var startFailures: [String: String] = [:]
     /// Pids of emulators whose gRPC port was open, by AVD.
     @ObservationIgnored private var listened: [String: Int32] = [:]
+    /// The arguments a command gave for the emulators started last.
+    @ObservationIgnored private var extraArguments: [String: [String]] = [:]
     private var processes: [String: EmulatorProcess] = [:]
     private var restarting: Set<String> = []
     @ObservationIgnored private var availableImages: [SystemImage] = []
@@ -134,13 +136,14 @@ final class DeviceManager {
     /// Started from here and not yet seen running, or not any more.
     func isStarting(_ id: String) -> Bool { processes[id] != nil }
 
-    func start(_ avd: Avd, coldBoot: Bool = false) -> Bool {
+    func start(_ avd: Avd, coldBoot: Bool = false, extraArguments: [String] = []) -> Bool {
         guard status(of: avd).isStopped else { return true }
         note = nil
+        self.extraArguments[avd.id] = extraArguments
         startFailures[avd.id] = nil
         seen.remove(avd.id)
         do {
-            try startWithoutWindow(avd, coldBoot: coldBoot) { [weak self] in
+            try startWithoutWindow(avd, coldBoot: coldBoot, extraArguments: extraArguments) { [weak self] in
                 guard let self, !self.seen.contains(avd.id) else { return }
                 let failure = EmulatorProcess.failure(inLog: EmulatorProcess.log(of: avd.id))
                 self.startFailures[avd.id] = failure
@@ -154,7 +157,7 @@ final class DeviceManager {
         }
     }
 
-    func startWithoutWindow(_ avd: Avd, coldBoot: Bool, onExit: @escaping @MainActor () -> Void) throws {
+    func startWithoutWindow(_ avd: Avd, coldBoot: Bool, extraArguments: [String] = [], onExit: @escaping @MainActor () -> Void) throws {
         try avd.checkRunsOnThisMac()
         let avd = avd.config["hw.keyboard"] == "yes" ? avd : try enableKeyboard(avd)
         let taken = Set(found.values.compactMap(\.grpcPort))
@@ -163,8 +166,8 @@ final class DeviceManager {
         let emulator = EmulatorProcess(avdName: avd.id, grpcPort: port, gpu: EmulatorProcess.gpuMode(for: avd),
                                        extraArguments: (coldBoot ? ["-no-snapshot-load"] : [])
                                            // Its own sound output can hang it, so the app plays the sound; only that reaches the microphone, though.
-                                           + (Self.usesMicrophone(avd.id) ? ["-audio", "pa", "-allow-host-audio"] : ["-audio", "none"])
-                                           + EmulatorProcess.linuxArguments(sysdir: avd.sysdir))
+                                           + (EmulatorForwarder.choosesAudio(extraArguments) ? [] : Self.usesMicrophone(avd.id) ? ["-audio", "pa", "-allow-host-audio"] : ["-audio", "none"])
+                                           + EmulatorProcess.linuxArguments(sysdir: avd.sysdir) + extraArguments)
         emulator.onExit = { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -177,6 +180,7 @@ final class DeviceManager {
         processes[avd.id] = emulator
     }
 
+    func choosesAudio(_ id: String) -> Bool { EmulatorForwarder.choosesAudio(extraArguments[id] ?? []) }
     static func usesMicrophone(_ id: String) -> Bool { UserDefaults.standard.bool(forKey: "microphone.\(id)") }
     static func setUsesMicrophone(_ on: Bool, _ id: String) { UserDefaults.keep(on, forKey: "microphone.\(id)") }
 
@@ -189,7 +193,7 @@ final class DeviceManager {
         Task {
             defer { restarting.remove(avd.id) }
             for _ in 0..<240 where found[avd.id] != nil || processes[avd.id] != nil { try? await Task.pause(for: .milliseconds(500)) }
-            if status(of: avd).isStopped { _ = start(avd) }
+            if status(of: avd).isStopped { _ = start(avd, extraArguments: EmulatorForwarder.again(extraArguments[avd.id] ?? [])) }
         }
     }
 
