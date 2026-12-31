@@ -22,7 +22,7 @@ struct AvdForm {
     var isEdit: Bool { mode != .create }
 }
 
-/// What the managers of every platform do with AVDs: only through `avds`, `images` and `deviceTypes`.
+/// What the managers of every platform do with AVDs: only through the state both classes have.
 extension DeviceManager {
     func deviceType(of avd: Avd) -> DeviceType? {
         deviceTypes.first { $0.id == avd.deviceTypeId }
@@ -97,6 +97,14 @@ extension DeviceManager {
         return form
     }
 
+    func setType(_ id: String, in form: inout AvdForm) {
+        form.deviceTypeId = id
+        guard let type = deviceTypes.first(where: { $0.id == id }) else { return }
+        if !form.nameTouched { form.name = uniqueName(type.name) }
+        form.landscape = type.category.isLandscape
+        if images.first(where: { $0.id == form.imageId })?.family != type.category.family { form.imageId = defaultImage(for: type.category)?.id }
+    }
+
     func uniqueName(_ base: String) -> String {
         var name = base, number = 2
         while avds.contains(where: { $0.id == Avd.id(for: name) }) {
@@ -165,11 +173,124 @@ extension DeviceManager {
         try config.write(to: url)
     }
 
+    func imageProblem(_ form: AvdForm, category: DeviceCategory) -> String? {
+        guard let image = images.first(where: { $0.id == form.imageId }), image.family == category.family else {
+            return "还没有安装\(category.title)可用的系统镜像。"
+        }
+        if let progress = downloads[image.id] { return "正在下载 \(image.apiLabel)（\(Int(progress * 100))%）…" }
+        if image.status == .broken { return "这个镜像目录是空的，安装没有完成。重新下载后才能使用。" }
+        if image.status == .available { return "这个镜像还没有下载。" }
+        if !image.runsOnThisMac { return "这个镜像是 \(image.platformLabel) 平台的，\(HostPlatform.computer)（\(HostPlatform.chip)）运行不了。请换一个 \(HostPlatform.label) 平台的镜像。" }
+        return nil
+    }
+
+    /// Creates or changes an AVD as `form` says; returns a new one's id.
+    func save(_ form: AvdForm) async throws -> String? {
+        switch form.mode {
+        case .create:
+            let id = try await create(form)
+            reload()
+            note = nil
+            return id
+        case let .edit(id):
+            guard let avd = avds.first(where: { $0.id == id }) else { return nil }
+            try apply(form, to: avd, creating: false)
+            reload()
+            note = "已保存。改动在下次启动时生效。"
+            return nil
+        }
+    }
+
+    /// For another AVD like this one, without its data.
+    func copyForm(of avd: Avd) -> AvdForm {
+        var form = editForm(for: avd)
+        form.mode = .create
+        form.name = uniqueName("\(avd.name) 副本")
+        return form
+    }
+
+    /// Deletes the user data and snapshots, as a factory reset; the next boot starts like a new device.
+    func wipe(_ avd: Avd) {
+        eraseData(of: avd)
+        note = "数据已擦除，下次启动会像新机一样开机。"
+        measureSizes()
+    }
+
+    func delete(_ avd: Avd) {
+        busy.insert(avd.id)
+        Task {
+            defer { busy.remove(avd.id) }
+            do {
+                _ = try await Sdk.run("avdmanager", ["delete", "avd", "-n", avd.id])
+                note = nil
+                reload()
+            } catch {
+                errorMessage = "无法删除“\(avd.name)”：\(error.localizedDescription)"
+            }
+        }
+    }
+
     func eraseData(of avd: Avd) {
         let fm = FileManager.default
         let names = (try? fm.contentsOfDirectory(atPath: avd.folder.path)) ?? []
         for name in names where name.hasPrefix("userdata-qemu.img") || name.hasPrefix("cache.img") || name == "snapshots" {
             try? fm.removeItem(at: avd.folder.appendingPathComponent(name))
+        }
+    }
+}
+
+// MARK: - System images
+
+extension DeviceManager {
+    func download(_ image: SystemImage) {
+        guard downloads[image.id] == nil else { return }
+        downloads[image.id] = 0
+        let package = image.package
+        downloadTasks[image.id] = Task {
+            defer {
+                downloads[image.id] = nil
+                downloadTasks[image.id] = nil
+            }
+            do {
+                // An interrupted install leaves an empty folder that sdkmanager treats as installed.
+                let folder = image.folder
+                if image.status == .broken, (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
+                    try FileManager.default.removeItem(at: folder)
+                }
+                _ = try await Sdk.run("sdkmanager", ["--install", package], input: String(repeating: "y\n", count: 8)) { line in
+                    guard let range = line.range(of: #"[0-9]+(?=%)"#, options: .regularExpression),
+                          let percent = Double(line[range]) else { return }
+                    Task { @MainActor in
+                        if self.downloads[image.id] != nil { self.downloads[image.id] = percent / 100 }
+                    }
+                }
+            } catch is CancellationError {
+            } catch {
+                errorMessage = "无法下载 \(image.apiLabel)：\(error.localizedDescription)"
+            }
+            rescanImages()
+            measureSizes()
+        }
+    }
+
+    func cancelDownload(_ image: SystemImage) {
+        downloadTasks[image.id]?.cancel()
+    }
+
+    func isInUse(_ image: SystemImage) -> Bool {
+        avds.contains { $0.sysdir == image.sysdir }
+    }
+
+    func uninstall(_ image: SystemImage) {
+        busy.insert(image.id)
+        Task {
+            defer { busy.remove(image.id) }
+            do {
+                _ = try await Sdk.run("sdkmanager", ["--uninstall", image.package])
+            } catch {
+                errorMessage = "无法删除 \(image.apiLabel)：\(error.localizedDescription)"
+            }
+            rescanImages()
         }
     }
 }

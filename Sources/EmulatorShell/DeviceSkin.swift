@@ -115,48 +115,16 @@ struct DeviceSkin {
             }
         }
 
+        let pixels = try RGBABuffer(image: frameOnly, width: frameOnly.width, height: frameOnly.height)
         return DeviceSkin(
             frame: frame,
             screenClip: screenClip,
             size: skinSize,
             display: display,
-            sideButtons: try findSideButtons(frame: frameOnly, display: display),
-            body: try opaqueBounds(of: frameOnly),
+            sideButtons: findSideButtons(frame: pixels, display: display),
+            body: opaqueBounds(of: pixels),
             resolution: display.size
         )
-    }
-
-    /// Where `image` is more than half opaque, top-left origin; all of it if nowhere is.
-    private static func opaqueBounds(of image: CGImage) throws -> CGRect {
-        let pixels = try RGBABuffer(image: image, width: image.width, height: image.height)
-        let opaque = { (x: Int, y: Int) in pixels.alpha(x: x, y: y) > 128 }
-        let rows = (0..<pixels.height).filter { y in (0..<pixels.width).contains { opaque($0, y) } }
-        guard let top = rows.first, let bottom = rows.last else {
-            return CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        }
-        let columns = (0..<pixels.width).filter { x in (top...bottom).contains { opaque(x, $0) } }
-        let left = columns.first ?? 0, right = columns.last ?? pixels.width - 1
-        return CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
-    }
-
-    /// Where the background image goes in skin pixels: at the layout's background part, at the image's
-    /// own size. Some skins' images differ from the layout by a few pixels (Pixel 10 Pro: 1410 × 2968
-    /// against a 1408 × 2965 layout), and Wear OS ones are smaller and offset.
-    static func frameRect(layout: LayoutNode, main: LayoutNode, image: CGSize) -> CGRect {
-        let name = framePart(layout: layout, main: main)?.name
-        let part = main.children.first { $0.value["name"]?.text == name }?.value
-        return CGRect(origin: CGPoint(x: part?.number("x") ?? 0, y: part?.number("y") ?? 0), size: image)
-    }
-
-    /// The part holding the frame artwork: the one `main` places besides the display. Phones call it
-    /// `portrait`; TV and car skins, which only have a landscape layout, call it `landscape`.
-    static func framePart(layout: LayoutNode, main: LayoutNode) -> (name: String, part: LayoutNode)? {
-        let parts = layout["parts"]
-        let placed = main.children.compactMap { $0.value["name"]?.text }.filter { $0 != "device" }
-        for name in placed + ["portrait"] {
-            if let part = parts?[name], part["background"]?["image"] != nil { return (name, part) }
-        }
-        return nil
     }
 
     /// `image` with `display` (in the image's pixels, top-left origin) made transparent if the image is solid
@@ -225,124 +193,18 @@ struct DeviceSkin {
         return image
     }
 
-    /// Skins carry no button metadata, so the buttons are found as bumps on the frame's right edge:
-    /// the longer one is the volume rocker (top half up, bottom half down), the shorter one power.
-    private static func findSideButtons(frame: CGImage, display: CGRect) throws -> [SideButton] {
-        let pixels = try RGBABuffer(image: frame, width: frame.width, height: frame.height)
-        func rightEdge(_ y: Int) -> Int {
-            var x = pixels.width - 1
-            while x > 0 && pixels.alpha(x: x, y: y) < 128 { x -= 1 }
-            return x
-        }
-        let edges = (0..<pixels.height).map(rightEdge)
-        // The median over the display's rows: any single row may be one of the buttons.
-        let body = edges[Int(display.minY)..<Int(display.maxY)].sorted()[Int(display.height) / 2]
-        var bumps: [Range<Int>] = []
-        var start: Int?
-        for y in 0..<pixels.height {
-            let out = edges[y] > body + 2
-            if out, start == nil { start = y }
-            if !out, let first = start {
-                bumps.append(first..<y)
-                start = nil
-            }
-        }
-        Log.debug("side buttons: frame edge at x \(body), bumps at rows \(bumps)")
-        guard (1...2).contains(bumps.count) else { return [] }
-
-        // A hit area reaching into the bezel, since the drawn bumps are only a few pixels wide.
-        func rect(_ rows: Range<Int>) -> CGRect {
-            CGRect(x: body - 24, y: rows.lowerBound, width: pixels.width - body + 24, height: rows.count)
-        }
-        let sorted = bumps.sorted { $0.count < $1.count }
-        var buttons = [SideButton(key: "Power", label: "电源", rect: rect(sorted[0]))]
-        if sorted.count == 2 {
-            let rocker = sorted[1]
-            let middle = rocker.lowerBound + rocker.count / 2
-            buttons.append(SideButton(key: "AudioVolumeUp", label: "音量 +", rect: rect(rocker.lowerBound..<middle)))
-            buttons.append(SideButton(key: "AudioVolumeDown", label: "音量 −", rect: rect(middle..<rocker.upperBound)))
-        }
-        return buttons
-    }
-
-    /// Where the screen shows: the mask's opening, reaching a little under the bezel around it.
-    ///
-    /// The display rectangle's square corners stick out past the rounded frame on some skins. The stock
-    /// emulator hides them by shaping its window; here they are flood-filled from each corner through the
-    /// mask's transparent pixels and left out. The screen must not run under the whole bezel either: it
-    /// would show through the bezel's soft outer edge, and the screen layer sits on a rectangle rounded out
-    /// to whole pixels, so it can stick out past that edge.
     private static func makeScreenClip(mask: CGImage, displaySize: CGSize) throws -> CGImage {
-        let width = Int(displaySize.width)
-        let height = Int(displaySize.height)
-        let pixels = try RGBABuffer(image: mask, width: width, height: height)
-
-        let corners = [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)]
-        var outside = [Bool](repeating: false, count: width * height)
-        var stack = corners.filter { pixels.alpha(x: $0.0, y: $0.1) < 128 }.map { $0.1 * width + $0.0 }
-        var filled = 0
-        while let index = stack.popLast() {
-            if outside[index] || pixels.bytes[index * 4 + 3] >= 128 { continue }
-            outside[index] = true
-            filled += 1
-            let x = index % width, y = index / width
-            if x > 0 { stack.append(index - 1) }
-            if x < width - 1 { stack.append(index + 1) }
-            if y > 0 { stack.append(index - width) }
-            if y < height - 1 { stack.append(index + width) }
-        }
-        // A fill this large means the mask is open to the screen area; keep the corners rather than lose the screen.
-        if filled > width * height / 100 {
-            Log.error("corner flood reached \(filled) px; skipping corner clipping")
-            outside = [Bool](repeating: false, count: width * height)
-        }
-
-        // The opening, grown by a few skin pixels so it runs under the bezel's soft inner edge at any scale
-        // while staying far inside the bezel's outer edge.
-        let reach = 4
-        var opening = [UInt8](repeating: 0, count: width * height)
-        for index in 0..<(width * height) where !outside[index] && pixels.bytes[index * 4 + 3] < 128 {
-            opening[index] = 255
-        }
-        var grown = [UInt8](repeating: 0, count: width * height)
-        let side = vImagePixelCount(2 * reach + 1)
-        let error = opening.withUnsafeMutableBytes { source in
-            grown.withUnsafeMutableBytes { destination in
-                var input = vImage_Buffer(data: source.baseAddress, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
-                var output = vImage_Buffer(data: destination.baseAddress, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width)
-                return vImageMax_Planar8(&input, &output, nil, 0, 0, side, side, vImage_Flags(kvImageEdgeExtend))
-            }
-        }
-        guard error == kvImageNoError else { throw ShellError("cannot grow the screen clip (\(error))") }
-
+        let width = Int(displaySize.width), height = Int(displaySize.height)
+        let opening = screenOpening(mask: try RGBABuffer(image: mask, width: width, height: height))
         var clip = RGBABuffer(width: width, height: height)
-        for index in 0..<(width * height) where grown[index] != 0 && !outside[index] {
+        for index in 0..<(width * height) where opening[index] {
             clip.bytes.replaceSubrange(index * 4..<(index * 4 + 4), with: [255, 255, 255, 255])
         }
         return try clip.makeImage()
     }
 }
 
-struct SideButton {
-    /// W3C key name sent while the button is held.
-    let key: String
-    let label: String
-    /// Hit area in skin pixels, top-left origin.
-    let rect: CGRect
-}
-
-/// Premultiplied RGBA8 pixels, top row first.
-struct RGBABuffer {
-    let width: Int
-    let height: Int
-    var bytes: [UInt8]
-
-    init(width: Int, height: Int) {
-        self.width = width
-        self.height = height
-        bytes = [UInt8](repeating: 0, count: width * height * 4)
-    }
-
+extension RGBABuffer {
     init(image: CGImage, width: Int, height: Int) throws {
         self.init(width: width, height: height)
         let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
@@ -351,10 +213,6 @@ struct RGBABuffer {
             return true
         }
         if !drawn { throw ShellError("cannot create bitmap context") }
-    }
-
-    func alpha(x: Int, y: Int) -> UInt8 {
-        bytes[(y * width + x) * 4 + 3]
     }
 
     func makeImage() throws -> CGImage {
@@ -411,45 +269,6 @@ struct SkinGeometry {
                             width: displayNode.number("width") ?? 0, height: displayNode.number("height") ?? 0),
             cornerRadius: displayNode.number("corner_radius") ?? 0
         )
-    }
-}
-
-/// The emulator skin `layout` format: whitespace-separated `key value` pairs and `key { ... }` blocks.
-struct LayoutNode {
-    var text: String?
-    var children: [(key: String, value: LayoutNode)] = []
-
-    subscript(key: String) -> LayoutNode? {
-        children.first { $0.key == key }?.value
-    }
-
-    func number(_ key: String) -> Double? {
-        self[key]?.text.flatMap(Double.init)
-    }
-
-    static func parse(_ source: String) throws -> LayoutNode {
-        var tokens = source.split(whereSeparator: \.isWhitespace).map(String.init)[...]
-        let root = try parseBlock(&tokens)
-        guard tokens.isEmpty else { throw ShellError("unexpected '}' in layout") }
-        return root
-    }
-
-    private static func parseBlock(_ tokens: inout ArraySlice<String>) throws -> LayoutNode {
-        var node = LayoutNode()
-        while let key = tokens.first, key != "}" {
-            tokens.removeFirst()
-            guard let next = tokens.first else { throw ShellError("layout ends after '\(key)'") }
-            tokens.removeFirst()
-            if next == "{" {
-                let child = try parseBlock(&tokens)
-                guard tokens.first == "}" else { throw ShellError("unclosed block '\(key)' in layout") }
-                tokens.removeFirst()
-                node.children.append((key, child))
-            } else {
-                node.children.append((key, LayoutNode(text: next)))
-            }
-        }
-        return node
     }
 }
 

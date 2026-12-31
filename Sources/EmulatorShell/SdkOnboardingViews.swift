@@ -102,7 +102,7 @@ struct SdkOnboardingView: View {
                 text: "Emulator Shell 要用 Android SDK 里的模拟器和 adb 运行设备，\n在 \(Sdk.displayPath(Sdk.defaultRoot)) 没有找到它。")
         if let error = manager.sdkFolderError { ErrorBanner(text: error).padding(.top, 16) }
         componentList.padding(.top, manager.sdkFolderError == nil ? 22 : 14)
-        location(trailing: installer.remainingBytes.map { "共 \(Self.size($0))" })
+        location(trailing: installer.remainingBytes.map { "共 \(SdkInstaller.size($0))" })
         if let error = installer.manifestError {
             Text("读不到下载列表：\(error)").font(.caption).foregroundStyle(.red).padding(.top, 8)
         }
@@ -146,7 +146,7 @@ struct SdkOnboardingView: View {
     @ViewBuilder private var failed: some View {
         heading(symbol: "folder.badge.questionmark", title: "Android SDK 没有装完", text: "已经装好的组件会保留，重试时只下载剩下的。")
         componentList.padding(.top, 22)
-        location(trailing: installer.remainingBytes.map { "还需 \(Self.size($0))" })
+        location(trailing: installer.remainingBytes.map { "还需 \(SdkInstaller.size($0))" })
         Button("重试") { installer.install() }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -204,10 +204,6 @@ struct SdkOnboardingView: View {
     }
 
     static let brewCommand = "brew install openjdk@\(Java.minimumVersion)"
-
-    static func size(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
 }
 
 private struct ComponentRow: View {
@@ -218,7 +214,7 @@ private struct ComponentRow: View {
             icon.frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(component.title)
-                Text(detail).font(.caption).foregroundStyle(failed ? .red : .secondary).lineLimit(2)
+                Text(component.progressText).font(.caption).foregroundStyle(failed ? .red : .secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
@@ -241,28 +237,6 @@ private struct ComponentRow: View {
             ProgressView().controlSize(.small)
         case .pending:
             Image(systemName: "shippingbox").foregroundStyle(.secondary).font(.system(size: 15))
-        }
-    }
-
-    private var detail: String {
-        let size = component.archive.map { SdkOnboardingView.size($0.size) }
-        switch component.status {
-        case .installed: return "已安装"
-        case let .failed(message): return "下载失败：\(message)"
-        case .installing: return "正在解压…"
-        case let .downloading(received, speed):
-            var parts = ["正在下载", "\(SdkOnboardingView.size(received)) / \(size ?? "…")"]
-            if let speed, speed > 0, let total = component.archive?.size {
-                let seconds = Double(total - received) / speed
-                let formatter = DateComponentsFormatter()
-                formatter.unitsStyle = .short
-                formatter.allowedUnits = seconds >= 60 ? [.hour, .minute] : [.second]
-                formatter.maximumUnitCount = 2
-                if let text = formatter.string(from: max(seconds, 1)) { parts.append("剩余约 \(text)") }
-            }
-            return parts.joined(separator: " · ")
-        case .pending:
-            return [component.detail, size].compactMap { $0 }.joined(separator: " · ")
         }
     }
 }
@@ -310,10 +284,7 @@ private struct LicenseSheet: View {
     let installer: SdkInstaller
     @Environment(\.dismiss) private var dismiss
 
-    private var text: String? {
-        let id = installer.components.compactMap(\.archive?.license).first ?? "android-sdk-license"
-        return installer.licenses[id]
-    }
+    private var text: String? { installer.licenseText }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -436,14 +407,9 @@ struct SdkSheet: View {
     }
 
     private func summary(_ folder: SdkFolder) -> Text {
-        var parts: [String] = []
-        if let version = folder.emulator { parts.append("模拟器 \(version)") }
-        if let version = folder.platformTools { parts.append("平台工具 \(version)") }
-        if let version = folder.cmdlineTools { parts.append("命令行工具 \(version)") }
-        if folder.isSdk { parts.append("\(folder.imageCount) 个系统镜像") }
-        let text = Text(parts.joined(separator: " · "))
+        let text = Text(folder.summary)
         guard let missing = folder.missing else { return text }
-        return parts.isEmpty ? Text(missing).foregroundColor(.orange) : text + Text(" · ") + Text(missing).foregroundColor(.orange)
+        return folder.summary.isEmpty ? Text(missing).foregroundColor(.orange) : text + Text(" · ") + Text(missing).foregroundColor(.orange)
     }
 
     private func scan() {
@@ -457,8 +423,8 @@ struct SdkSheet: View {
         guard let picked = DeviceManager.pickFolder(message: "选择 Android SDK 所在的文件夹（含有 emulator、platform-tools 的那个）",
                                                     startingAt: FileManager.default.homeDirectoryForCurrentUser)
         else { return }
-        guard let folder = [picked, picked.appendingPathComponent("sdk")].first(where: Sdk.isSdk) else {
-            error = "「\(picked.lastPathComponent)」不是 Android SDK 文件夹：里面没有 emulator、platform-tools 或 cmdline-tools。"
+        guard let folder = SdkFolder.sdk(in: picked) else {
+            error = SdkFolder.refusal(picked)
             return
         }
         error = nil

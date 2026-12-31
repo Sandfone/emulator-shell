@@ -516,6 +516,8 @@ be created, edited, wiped, deleted, started and stopped, and system images downl
   `~/Library/Application Support/EmulatorShell/peer`, and is known by its SHA-256. Unpaired computers can only
   say hello and ask to pair. The protocol is `Sources/EmulatorShell/PeerProtos/peer.proto`; computers are found
   with DNS-SD (`_emulator-shell._tcp`).
+- An emulator started from here opens its window by itself once it has booted and adb is let in. One that was already
+  running, or that someone else started, is shown with **投屏**.
 - An emulator started by another computer has no window and no sound output where it runs. The manager there
   shows it as started by another program, its window can be opened at any time, and it keeps running after the
   app quits.
@@ -527,6 +529,9 @@ be created, edited, wiped, deleted, started and stopped, and system images downl
   15555 on. There it is an ordinary adb device: Android Studio, `adb install` and debuggers use it directly, it
   is mirrored like a [physical device](#physical-devices), and its sound is taken from the playing apps
   (`audio_source=playback`, Android 13+).
+- Its window has the frame of its model, from the artwork on the computer that shows it (the SDK's skins, else Android
+  Studio's), and a plain one without any. A foldable changes frames as it is folded where it runs, which the shape of
+  the picture tells; it cannot be folded from here.
 - An emulator trusts only the adb key of the computer that started it. That computer recognises the other one's
   key as it passes through the connection, and answers the emulator's “Allow USB debugging?” for that key alone.
   If its adb server was started with `sudo`, it is not trusted itself, and debugging has to be allowed in the

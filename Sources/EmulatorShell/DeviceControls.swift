@@ -187,7 +187,7 @@ final class DeviceControls {
             return
         }
         usesMicrophone = enabled
-        await run(enabled ? "设备现在使用 Mac 的麦克风。" : "已断开 Mac 的麦克风。") { try await $0.setUsesHostMicrophone(enabled) }
+        await run(enabled ? "设备现在使用\(HostPlatform.computer)的麦克风。" : "已断开\(HostPlatform.computer)的麦克风。") { try await $0.setUsesHostMicrophone(enabled) }
         if message?.isError == true { usesMicrophone = !enabled }
     }
 

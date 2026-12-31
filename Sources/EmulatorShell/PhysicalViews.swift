@@ -24,7 +24,7 @@ struct PhysicalRow: View {
                             .font(.caption).foregroundStyle(selected ? Color.primary : Color.red).monospacedDigit().lineLimit(1)
                     }
                 } else {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(device.brief).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
@@ -33,17 +33,6 @@ struct PhysicalRow: View {
             }
         }
         .padding(.vertical, 3)
-    }
-
-    private var subtitle: String {
-        switch device.state {
-        case .online:
-            return device.info.map { "\(device.link) · Android \($0.androidVersion)" } ?? device.link
-        case .unauthorized: return device.remoteHost == nil ? "等待在手机上允许 USB 调试" : "等待允许调试"
-        case .connecting: return "正在连接…"
-        case .offline: return device.isWireless ? "离线 · Wi-Fi" : "离线"
-        case .noPermissions: return "没有 USB 访问权限"
-        }
     }
 }
 
@@ -176,13 +165,13 @@ struct PhysicalDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(alignment: .center, spacing: 26) {
-                    PhonePreview(image: phones.thumbnails[device.id], info: info)
+                    preview(phones.thumbnails[device.id], info)
                         .frame(width: landscape ? 250 : 120, height: landscape ? 170 : 250)
 
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(device.name).font(.system(size: 24, weight: .bold)).textSelection(.enabled)
-                            Text(headline(info)).foregroundStyle(.secondary)
+                            Text(device.headline).foregroundStyle(.secondary)
                         }
                         HStack(spacing: 7) {
                             Circle().fill(recording != nil ? Color.red : .green).frame(width: 8, height: 8)
@@ -247,12 +236,12 @@ struct PhysicalDetail: View {
 
                 HStack(alignment: .top, spacing: 20) {
                     VStack(spacing: 18) {
-                        InfoGroup(title: "设备", rows: deviceRows(info))
-                        InfoGroup(title: "系统", rows: systemRows(info))
+                        InfoGroup(title: "设备", rows: device.deviceRows)
+                        InfoGroup(title: "系统", rows: device.systemRows)
                     }
                     VStack(spacing: 18) {
-                        InfoGroup(title: "硬件", rows: hardwareRows(info))
-                        InfoGroup(title: "连接", rows: connectionRows(info))
+                        InfoGroup(title: "硬件", rows: device.hardwareRows)
+                        InfoGroup(title: "连接", rows: device.connectionRows)
                     }
                 }
             }
@@ -270,57 +259,20 @@ struct PhysicalDetail: View {
         }
     }
 
+    /// In the frame its mirror window has.
+    @ViewBuilder private func preview(_ image: CGImage?, _ info: DeviceInfo) -> some View {
+        if let model = device.model?.avd(id: device.id, name: device.name), model.skinFolder != nil {
+            DevicePreview(model: model, screen: image)
+        } else {
+            PhonePreview(image: image, info: info)
+        }
+    }
+
     private var status: String {
         var parts = ["已连接", device.link]
         if let serial = device.serial { parts.append(serial) }
         if manager.phones.isMirroring(device.id) { parts.append("正在投屏") }
         return parts.joined(separator: " · ")
-    }
-
-    private func headline(_ info: DeviceInfo) -> String {
-        let model = [info.manufacturer.capitalized, info.model].filter { !$0.isEmpty }.joined(separator: " ")
-        return "\(model) · Android \(info.androidVersion) · API \(info.sdk)"
-    }
-
-    private func deviceRows(_ info: DeviceInfo) -> [(String, String)] {
-        var resolution = "\(info.width) × \(info.height)"
-        if let density = info.density { resolution += " · \(density) dpi" }
-        return [
-            ("型号", info.codename.isEmpty ? info.model : "\(info.model)（\(info.codename)）"),
-            ("分辨率", resolution),
-            ("方向", info.isLandscapeNatural ? "横屏为主（跟随设备）" : "竖屏为主（跟随设备）"),
-        ]
-    }
-
-    private func systemRows(_ info: DeviceInfo) -> [(String, String)] {
-        [
-            ("Android 版本", "\(info.androidVersion)（API \(info.sdk)）"),
-            ("安全补丁", info.securityPatch ?? "—"),
-            ("版本号", info.buildId ?? "—"),
-            ("架构", info.abi ?? "—"),
-        ]
-    }
-
-    private func hardwareRows(_ info: DeviceInfo) -> [(String, String)] {
-        let bytes = { (value: Int64?) in value.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }
-        var battery = info.batteryLevel.map { "\($0)%" } ?? "—"
-        if info.charging { battery += " · 正在充电" }
-        let storage = bytes(info.storageFree).flatMap { free in bytes(info.storageTotal).map { "可用 \(free) / 共 \($0)" } } ?? "—"
-        return [
-            ("电池", battery),
-            ("存储", storage),
-            ("内存", bytes(info.memory) ?? "—"),
-        ]
-    }
-
-    private func connectionRows(_ info: DeviceInfo) -> [(String, String)] {
-        var rows = [("方式", device.remoteHost.map { "通过“\($0)”" } ?? (device.isWireless ? "Wi-Fi（无线调试）" : "USB"))]
-        if let serial = device.serial { rows.append((device.isWireless ? "地址" : "序列号", serial)) }
-        if device.serials.count > 1 { rows.append(("也连着", device.serials.filter { $0 != device.serial }.joined(separator: ", "))) }
-        let mirroring = info.sdk < 21 ? "不支持（需要 Android 5.0）"
-            : info.sdk >= 30 ? "支持 · 声音可转到 Mac" : "支持 · 声音需要 Android 11"
-        rows.append(("投屏", mirroring))
-        return rows
     }
 }
 
@@ -409,11 +361,7 @@ private struct OfflineView: View {
                     }
                 }
             }
-            Text(device.wasDisconnected
-                 ? "你断开了这台设备，它不会自动连回来，本 App 运行时其他程序也不能通过无线调试连着它。要再用它，点“重新连接”。"
-                 : device.isWireless
-                 ? "设备休眠、换了网络或关了“无线调试”都会断开。配对过的设备会一直列在这里，回到同一网络后通常会自动连上。"
-                 : "adb 报告这台设备离线。拔下数据线再插上，或者点“重新连接”。")
+            Text(device.offlineReason)
                 .fixedSize(horizontal: false, vertical: true)
             InfoGroup(title: "连接", rows: [
                 ("上次地址", device.address ?? device.service ?? "—"),
@@ -513,13 +461,9 @@ struct PhysicalToast: View {
 enum ForgetPrompt {
     /// Says what forgetting does and, for a device paired with Wireless debugging, what only the device can do.
     static func show(for device: PhysicalDevice, phones: PhysicalDeviceStore) {
-        let paired = device.service != nil || device.serials.contains(where: AdbDevice.isService)
         let alert = NSAlert()
         alert.messageText = "忘记“\(device.name)”？"
-        alert.informativeText = (device.wirelessSerials.isEmpty ? "它会从列表中移除" : "它的 Wi-Fi 连接会断开，并从列表中移除")
-            + (paired
-               ? "，以后不再自动连接。要再通过 Wi-Fi 使用它，需要在这里重新配对；在那之前，本 App 运行时 Android Studio 等程序也不能通过无线调试连着它。\n\n设备上的配对记录不能从 Mac 删除。要一并清除，请在设备的“开发者选项 › 无线调试 › 已配对的设备”里移除这台 Mac。"
-               : "。以后可以用数据线再切换为无线连接。")
+        alert.informativeText = device.forgetWarning
         alert.addButton(withTitle: "忘记").hasDestructiveAction = true
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
         let finish: (NSApplication.ModalResponse) -> Void = { response in

@@ -101,8 +101,8 @@ struct PeerEmulatorActions: View {
     var body: some View {
         let stopped = avd.state == .stopped && link.state == .online && !link.busy.contains(avd.id)
         if avd.state == .stopped {
-            Button("启动") { link.start(avd) }.disabled(!stopped)
-            Button("冷启动") { link.start(avd, coldBoot: true) }.disabled(!stopped)
+            Button("启动") { manager.start(avd, on: link) }.disabled(!stopped)
+            Button("冷启动") { manager.start(avd, on: link, coldBoot: true) }.disabled(!stopped)
         } else {
             Button("停止") { link.stop(avd) }.disabled(link.state != .online || avd.state == .stopping)
         }
@@ -237,13 +237,13 @@ struct PeerEmulatorDetail: View {
             if idle || avd.state == .running, !avd.failure.isEmpty { PeerNotice(text: avd.failure) }
             HStack(spacing: 8) {
                 if avd.state == .stopped || link.state != .online {
-                    Button { link.start(avd) } label: { Label("启动", systemImage: "play.fill") }
+                    Button { manager.start(avd, on: link) } label: { Label("启动", systemImage: "play.fill") }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut("o")
                         .disabled(!idle || !link.remote.problem.isEmpty)
                     Button("编辑…") { manager.editPeerAvd(avd, on: link) }.disabled(!idle)
                     Menu("更多") {
-                        Button("冷启动") { link.start(avd, coldBoot: true) }
+                        Button("冷启动") { manager.start(avd, on: link, coldBoot: true) }
                         Divider()
                         Button("擦除数据…") { manager.confirmation = .wipePeerAvd(link, avd) }
                         Button("删除…") { manager.confirmation = .deletePeerAvd(link, avd) }

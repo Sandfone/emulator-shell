@@ -2,6 +2,9 @@ import Foundation
 
 extension PeerAvd {
     var deviceCategory: DeviceCategory { DeviceCategory(rawValue: category) ?? .phone }
+    var model: MirroredModel {
+        MirroredModel(type: form.deviceTypeID, width: width == 0 ? 1080 : Int(width), height: height == 0 ? 2400 : Int(height))
+    }
 }
 
 /// An image in a peer's catalogue, with this app's names for it.

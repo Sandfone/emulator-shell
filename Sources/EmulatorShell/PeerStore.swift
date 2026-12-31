@@ -44,7 +44,7 @@ final class PeerStore {
     var isShared: Bool {
         didSet {
             guard isShared != oldValue else { return }
-            Self.keep(isShared, Self.sharedKey)
+            UserDefaults.keep(isShared, forKey: Self.sharedKey)
             isShared ? startServer() : stopServer()
         }
     }
@@ -64,12 +64,6 @@ final class PeerStore {
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
 
     private static let knownKey = "pairedPeers", sharedKey = "shareWithPeers"
-
-    /// Off the Mac nothing writes the defaults to disk unless asked to.
-    private static func keep(_ value: Any?, _ key: String) {
-        UserDefaults.standard.set(value, forKey: key)
-        UserDefaults.standard.synchronize()
-    }
 
     init(phones: PhysicalDeviceStore) {
         self.phones = phones
@@ -207,7 +201,7 @@ final class PeerStore {
     }
 
     func persist() {
-        Self.keep(try? JSONEncoder().encode(links.map(\.known)), Self.knownKey)
+        UserDefaults.keep(try? JSONEncoder().encode(links.map(\.known)), forKey: Self.knownKey)
     }
 
     // MARK: - Nearby
@@ -500,9 +494,9 @@ final class PeerLink {
     }
 
     private func connectAdb(_ avd: String) {
-        guard let client, let name = avds.first(where: { $0.id == avd })?.name, let port = port(for: avd) else { return }
+        guard let client, let device = avds.first(where: { $0.id == avd }), let port = port(for: avd) else { return }
         let serial = Self.serial(port)
-        phones.setRemote(.init(id: deviceId(avd), name: name, host: known.name), serial: serial)
+        phones.setRemote(.init(id: deviceId(avd), name: device.name, host: known.name, model: device.model), serial: serial)
         if tunnels[avd] == nil {
             tunnels[avd] = Task { [weak self] in
                 do { try await PeerTunnel.listen(on: port, avd: avd, client: client) } catch {

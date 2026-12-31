@@ -339,7 +339,7 @@ private struct AvdDetail: View {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(avd.name).font(.system(size: 24, weight: .bold)).textSelection(.enabled)
-                            Text(headline).foregroundStyle(.secondary)
+                            Text(manager.headline(of: avd)).foregroundStyle(.secondary)
                         }
                         HStack(spacing: 7) {
                             Circle().fill(status.dotColor ?? Color.secondary).frame(width: 8, height: 8)
@@ -368,12 +368,12 @@ private struct AvdDetail: View {
 
                 HStack(alignment: .top, spacing: 20) {
                     VStack(spacing: 18) {
-                        InfoGroup(title: "设备", rows: deviceRows)
-                        InfoGroup(title: "系统", rows: systemRows)
+                        InfoGroup(title: "设备", rows: manager.deviceRows(of: avd))
+                        InfoGroup(title: "系统", rows: manager.systemRows(of: avd))
                     }
                     VStack(spacing: 18) {
-                        InfoGroup(title: "硬件", rows: hardwareRows)
-                        InfoGroup(title: "存储", rows: storageRows)
+                        InfoGroup(title: "硬件", rows: manager.hardwareRows(of: avd))
+                        InfoGroup(title: "存储", rows: manager.storageRows(of: avd))
                     }
                 }
             }
@@ -430,55 +430,6 @@ private struct AvdDetail: View {
         }
     }
 
-    private var modelName: String {
-        let type = manager.deviceType(of: avd)?.name ?? avd.deviceTypeId ?? "未知设备"
-        return [avd.manufacturer, type].filter { !$0.isEmpty }.joined(separator: " ")
-    }
-
-    private var headline: String {
-        guard let image = manager.image(of: avd) else { return modelName }
-        return "\(modelName) · \(image.apiLabel) · \(image.kindLabel)"
-    }
-
-    private var deviceRows: [(String, String)] {
-        [
-            ("型号", modelName),
-            ("分辨率", avd.resolution ?? "—"),
-            ("初始方向", avd.isLandscape ? "横屏" : "竖屏"),
-        ]
-    }
-
-    private var systemRows: [(String, String)] {
-        guard let image = manager.image(of: avd) else {
-            return [("系统镜像", "缺失：\(avd.sysdir ?? "未设置")")]
-        }
-        return [
-            ("系统镜像", image.apiLabel + (image.extensionLevel.map { "（扩展级别 \($0)）" } ?? "")),
-            ("版本类型", image.kindLabel),
-            ("架构", avd.config["abi.type"] ?? image.abi),
-        ]
-    }
-
-    private var hardwareRows: [(String, String)] {
-        let ram = avd.config["hw.ramSize"].flatMap { Double($0.replacingOccurrences(of: "M", with: "")) }
-        let gpu = avd.config["hw.gpu.mode"] ?? "auto"
-        let cameras = ["virtualscene": "虚拟场景", "emulated": "模拟", "webcam0": "Mac 摄像头", "none": "无"]
-        return [
-            ("内存", ram.map { String(format: "%g GB", $0 / 1024) } ?? "—"),
-            ("内部存储 / SD 卡", "\(formatConfigSize(avd.config["disk.dataPartition.size"]) ?? "—") / \(formatConfigSize(avd.config["sdcard.size"]) ?? "无")"),
-            ("图形", ["host", "auto"].contains(gpu) ? "主机 GPU" : "软件渲染"),
-            ("摄像头", "后置 \(cameras[avd.config["hw.camera.back"] ?? "none"] ?? "无") · 前置 \(cameras[avd.config["hw.camera.front"] ?? "none"] ?? "无")"),
-        ]
-    }
-
-    private var storageRows: [(String, String)] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return [
-            ("启动方式", avd.isColdBoot ? "每次冷启动" : "快速启动"),
-            ("占用空间", manager.sizes[avd.id].map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "计算中…"),
-            ("位置", avd.folder.path.replacingOccurrences(of: home, with: "~")),
-        ]
-    }
 }
 
 /// The per-device actions, shared by the "⋯" menu and the sidebar's context menu.
@@ -582,6 +533,19 @@ struct DevicePreview: View {
         aspect = width / height
         screen = thumbnail?.screen
         quarterTurns = thumbnail?.quarterTurns ?? 0
+    }
+
+    /// An emulator on another computer, from its picture alone, whose shape tells whether it is folded or turned.
+    init(model: Avd, screen: CGImage?) {
+        let picture = screen.map { CGSize(width: $0.width, height: $0.height) }
+        let folded = model.closedSkinFolder.flatMap { folder in
+            picture.flatMap { picture in LayoutNode.display(ofSkin: folder).flatMap { $0.hasShape(of: picture) ? folder : nil } }
+        }
+        skinFolder = folded ?? model.skinFolder
+        let display = skinFolder.flatMap(LayoutNode.display(ofSkin:)) ?? CGSize(width: 1080, height: 2400)
+        aspect = display.width / display.height
+        self.screen = screen
+        quarterTurns = picture.map { $0.isWide != display.isWide && $0.width != $0.height ? 1 : 0 } ?? 0
     }
 
     init(deviceType: DeviceType?, landscape: Bool) {
@@ -844,15 +808,7 @@ private struct AvdFormSheet: View {
         return parts.joined(separator: " · ")
     }
 
-    private func changeDeviceType(_ id: String) {
-        form.deviceTypeId = id
-        guard let type = manager.deviceTypes.first(where: { $0.id == id }) else { return }
-        if !form.nameTouched { form.name = manager.uniqueName(type.name) }
-        form.landscape = type.category.isLandscape
-        if selectedImage?.family != type.category.family {
-            form.imageId = manager.defaultImage(for: type.category)?.id
-        }
-    }
+    private func changeDeviceType(_ id: String) { manager.setType(id, in: &form) }
 
     private func numberField(_ value: Binding<String>, label: String, unit: String) -> some View {
         HStack(spacing: 6) {

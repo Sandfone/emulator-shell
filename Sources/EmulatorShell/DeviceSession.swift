@@ -92,6 +92,8 @@ final class DeviceSession {
     private var skin: DeviceSkin
     private let openSkin: DeviceSkin
     private let closedSkin: DeviceSkin?
+    /// Whether this window folds and unfolds the device. One mirrored from another computer only shows how it is.
+    private var foldsHere: Bool { closedSkin != nil && physical == nil }
     /// Whether a foldable with `closedSkin` is closed, which shows that skin.
     private var isClosed = false {
         didSet { recorder.setFolded(isClosed) }
@@ -199,21 +201,25 @@ final class DeviceSession {
         try attach(running)
     }
 
-    /// Mirrors a physical device through its scrcpy stream, in the same kind of window as an emulator: a
-    /// plain bezel around a display of the size adb reports, which the Window menu's sizes use, the
+    /// Mirrors a physical device, or an emulator on another computer, through its scrcpy stream, in the same kind of
+    /// window as an emulator: the frame of the emulator's model if there is artwork for it here, else a plain bezel
+    /// around a display of the size adb reports, which the Window menu's sizes use, the
     /// physical size from the panel's real dots per inch.
     init(physical device: PhysicalDevice, info: DeviceInfo, stream: ScrcpyStream, store: PhysicalDeviceStore, cascade: Int) throws {
         let density = info.xdpi.map { Int($0.rounded()) } ?? info.density ?? 420
-        avd = Avd(id: device.id, folder: FileManager.default.temporaryDirectory, config: [
-            "avd.ini.displayname": device.name,
-            "hw.lcd.width": String(info.width), "hw.lcd.height": String(info.height), "hw.lcd.density": String(density),
-        ])
+        // Its size as adb reports it is of the outer display if a foldable is closed, unlike the model's.
+        let known = device.model?.avd(id: device.id, name: device.name)
+        var avd = known?.skinFolder != nil ? known! : MirroredModel(type: "", width: info.width, height: info.height).avd(id: device.id, name: device.name)
+        avd.config["hw.lcd.density"] = String(density)
+        self.avd = avd
         grpcPort = 0
         physical = PhysicalLink(id: device.id, stream: stream, store: store, info: info, link: device.link)
         openSkin = try DeviceSkin.load(avd: avd).croppedToBody()
         skin = openSkin
-        closedSkin = nil
+        closedSkin = Self.loadClosedSkin(avd: avd, openSkin: openSkin)
         showWindow(cascade: cascade)
+        // Until the first frame tells.
+        showMirroredFold(CGSize(width: info.width, height: info.height))
         connect(to: stream)
     }
 
@@ -348,7 +354,7 @@ final class DeviceSession {
 
         let view = DeviceView(skin: skin, scale: scale)
         view.setQuarterTurns(turns, animated: false)
-        if closedSkin != nil { heldTurns = turns }
+        if foldsHere { heldTurns = turns }
         deviceTurns = turns
         let shell = DeviceShellView(deviceView: view, sideRoom: sideRoom)
         let size = DeviceShellView.boxSize(device: view.size(forQuarterTurns: turns), sideRoom: sideRoom)
@@ -374,7 +380,7 @@ final class DeviceSession {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
 
-        let chrome = DeviceChrome(container: shell, deviceName: avd.name, subtitle: subtitle(skin: skin), foldable: closedSkin != nil,
+        let chrome = DeviceChrome(container: shell, deviceName: avd.name, subtitle: subtitle(skin: skin), foldable: foldsHere,
                                   physical: physical != nil, tv: isTv)
         chrome.onKey = { [weak self] key, pressed in self?.sendKey(key, pressed: pressed) }
         chrome.onAction = { [weak self] action in self?.perform(action) }
@@ -723,7 +729,7 @@ final class DeviceSession {
 
     /// Room either side of the device: a foldable's posture rail.
     private var sideRoom: CGFloat {
-        closedSkin != nil ? DeviceShellView.sideRoom : 0
+        foldsHere ? DeviceShellView.sideRoom : 0
     }
 
     /// The device's long side is never shorter than 360 points.
@@ -1015,7 +1021,7 @@ final class DeviceSession {
     /// Whether `command` applies to this device: folding only to a foldable with a closed skin.
     func isAvailable(_ command: DeviceCommand) -> Bool {
         switch command {
-        case .action(.toggleFold): return closedSkin != nil
+        case .action(.toggleFold): return foldsHere
         case .action(.toggleRemote): return isTv
         // A phone turns when it is turned.
         case .action(.rotateLeft), .action(.rotateRight): return physical == nil
@@ -1026,7 +1032,7 @@ final class DeviceSession {
 
     /// Folds an open foldable shut or opens a closed one; the posture notification then plays the animation.
     private func toggleFold() {
-        guard closedSkin != nil, !folding else { return }
+        guard foldsHere, !folding else { return }
         let posture: PostureValue = isClosed ? .postureOpened : .postureClosed
         enqueue { _ = try? await $0.setPosture(posture) }
     }
@@ -1647,7 +1653,8 @@ final class DeviceSession {
         heldFrames.append(frame)
         if heldFrames.count > 3 { heldFrames.removeFirst() }
         let width = CVPixelBufferGetWidth(frame), height = CVPixelBufferGetHeight(frame)
-        let natural = openSkin.display.size
+        showMirroredFold(CGSize(width: width, height: height))
+        let natural = skin.display.size
         let across = width != height && (width > height) != (natural.width > natural.height)
         var turns = deviceTurns
         if across != (turns % 2 == 1) {
@@ -1661,6 +1668,17 @@ final class DeviceSession {
         lastRotation = turns
         view.show(frame: surface, rotation: turns)
         deviceTurned(to: turns)
+    }
+
+    /// A foldable on another computer was folded or unfolded there, as the picture's shape tells.
+    private func showMirroredFold(_ picture: CGSize) {
+        guard let closedSkin, let view = deviceView else { return }
+        let closed = picture.hasShape(of: closedSkin.display.size)
+        guard closed != isClosed, closed || picture.hasShape(of: openSkin.display.size) else { return }
+        isClosed = closed
+        skin = closed ? closedSkin : openSkin
+        view.setSkin(skin)
+        reshapeWindow(animate: false)
     }
 
     /// Asks the device which way round it is held (90° or 270°, upright or upside down), which the frames'
@@ -1704,17 +1722,7 @@ final class DeviceSession {
     /// of the video as the device now shows it.
     private func videoPoint(_ point: CGPoint) -> CGPoint? {
         guard let video = physical?.stream.videoSize, video.width > 0 else { return nil }
-        let w = openSkin.display.width, h = openSkin.display.height
-        let logical: CGPoint
-        let size: CGSize
-        switch (lastRotation % 4 + 4) % 4 {
-        case 1: (logical, size) = (CGPoint(x: point.y, y: w - point.x), CGSize(width: h, height: w))
-        case 2: (logical, size) = (CGPoint(x: w - point.x, y: h - point.y), CGSize(width: w, height: h))
-        case 3: (logical, size) = (CGPoint(x: h - point.y, y: point.x), CGSize(width: h, height: w))
-        default: (logical, size) = (point, CGSize(width: w, height: h))
-        }
-        return CGPoint(x: min(max(logical.x * video.width / size.width, 0), video.width - 1),
-                       y: min(max(logical.y * video.height / size.height, 0), video.height - 1))
+        return point.inVideo(video, turns: lastRotation, display: skin.display.size)
     }
 
     /// On a Xiaomi device whose developer options block input from adb, says what to turn on; it is read

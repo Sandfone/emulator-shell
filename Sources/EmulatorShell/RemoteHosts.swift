@@ -336,7 +336,7 @@ final class RemoteHostLink {
         }
         guard let port = localPorts[avd], !connecting.contains(avd) else { return }
         let serial = Self.serial(port)
-        phones.setRemote(.init(id: deviceId(avd), name: name(avd), host: host.title), serial: serial)
+        phones.setRemote(.init(id: deviceId(avd), name: name(avd), host: host.title, model: avds.first { $0.id == avd }?.model), serial: serial)
         let adbState = phones.adbState(of: serial)
         guard adbState == nil || adbState == "offline" else { return }
         connecting.insert(avd)

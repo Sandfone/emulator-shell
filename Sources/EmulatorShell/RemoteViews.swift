@@ -102,7 +102,7 @@ struct RemoteEmulatorActions: View {
 
     var body: some View {
         switch link.state(of: avd.id) {
-        case .stopped: Button("启动") { link.start(avd.id) }
+        case .stopped: Button("启动") { manager.start(avd, on: link) }
         case .starting, .running: Button("停止") { link.stop(avd.id) }
         case .stopping, .unknown: Button("停止") {}.disabled(true)
         }
@@ -244,7 +244,7 @@ struct RemoteEmulatorDetail: View {
                 if let problem = link.problem, state == .stopped { RemoteNotice(text: problem.text, command: problem.command) }
                 HStack(spacing: 8) {
                     if state == .stopped || state == .unknown {
-                        Button { link.start(avd.id) } label: { Label("启动", systemImage: "play.fill") }
+                        Button { manager.start(avd, on: link) } label: { Label("启动", systemImage: "play.fill") }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut("o")
                             .disabled(state == .unknown || link.problem != nil)

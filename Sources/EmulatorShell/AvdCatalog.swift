@@ -71,8 +71,8 @@ struct DeviceType: Identifiable, Hashable {
         return Sdk.skinArtwork(in: folder) != nil ? folder : nil
     }
 
-    /// Where that skin's `layout` and images are.
-    var skinFolder: URL? { skinPath.flatMap(Sdk.skinArtwork) }
+    /// Where the `layout` and images of its artwork are, which may be Android Studio's.
+    var skinFolder: URL? { Sdk.modelArtwork(id) }
 
     static func load() async throws -> [DeviceType] {
         parse(try await Sdk.run("avdmanager", ["list", "device"]))
@@ -133,6 +133,16 @@ struct DeviceType: Identifiable, Hashable {
     }
 }
 
+extension UserDefaults {
+    /// Sets one of the app's settings. Off the Mac nothing writes them to disk unless asked to.
+    static func keep(_ value: Any?, forKey key: String) {
+        standard.set(value, forKey: key)
+        #if !os(macOS)
+        standard.synchronize()
+        #endif
+    }
+}
+
 /// The processor this Mac has and the system images its emulator runs: only those built for that processor,
 /// arm64 ones on Apple silicon and x86 ones on Intel. It exits at once with any other.
 enum HostPlatform {
@@ -147,9 +157,11 @@ enum HostPlatform {
     #if os(macOS)
     static let logFile = "Library/Logs/EmulatorShell.log"
     static let computer = "这台 Mac"
+    static let camera = "Mac 摄像头"
     #else
     static let logFile = ".local/state/emulator-shell/EmulatorShell.log"
     static let computer = "这台电脑"
+    static let camera = "电脑摄像头"
     #endif
 
     /// `abi` is a system image's folder name or an AVD's `abi.type`: `arm64-v8a`, `x86_64`, `x86`.
@@ -263,20 +275,21 @@ struct SystemImage: Identifiable, Hashable {
         return images
     }
 
-    /// Rows of the "Available packages:" section of `sdkmanager --list`: path, version and description
-    /// in space-padded columns, with `/` where package paths use `;`.
+    /// Rows of the "Available packages:" section of `sdkmanager --list`: path, version and description, in
+    /// space-padded columns with `/` where package paths use `;`, or, by other releases of the command line tools, as
+    /// "Available Packages:" with `|` between the columns.
     static func parseAvailable(_ output: String) -> [SystemImage] {
         var images: [SystemImage] = []
         var inAvailable = false
         for line in output.split(whereSeparator: \.isNewline) {
             if !line.hasPrefix(" ") {
-                inAvailable = line.hasPrefix("Available packages")
+                inAvailable = line.lowercased().hasPrefix("available packages")
                 continue
             }
             guard inAvailable, !line.contains("->") else { continue }
             let columns = line.trimmingCharacters(in: .whitespaces)
-                .components(separatedBy: "  ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            let parts = columns.first?.split(separator: "/").map(String.init) ?? []
+                .components(separatedBy: line.contains("|") ? "|" : "  ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            let parts = columns.first?.split(whereSeparator: { $0 == "/" || $0 == ";" }).map(String.init) ?? []
             guard parts.count == 4, parts[0] == "system-images" else { continue }
             images.append(SystemImage(
                 apiFolder: parts[1], tag: parts[2], abi: parts[3], status: .available,
@@ -333,9 +346,22 @@ struct Avd: Identifiable, Hashable {
         return "\(width) × \(height)" + (config["hw.lcd.density"].map { " · \($0) dpi" } ?? "")
     }
     /// Where the skin's `layout` and images are.
-    var skinFolder: URL? {
-        guard let path = config["skin.path"] else { return nil }
-        return Sdk.skinArtwork(in: path.hasPrefix("/") ? URL(fileURLWithPath: path) : Sdk.root.appendingPathComponent(path))
+    var skinFolder: URL? { skinFolder(models: Sdk.modelArtworkFolders) }
+
+    /// The skin the AVD names, else its model's artwork in one of `models`: a device created while the SDK had no
+    /// skin for it names none.
+    func skinFolder(models: @autoclosure () -> [URL]) -> URL? {
+        let path = config["skin.path"]
+        if let path, let named = Sdk.skinArtwork(in: path.hasPrefix("/") ? URL(fileURLWithPath: path) : Sdk.root.appendingPathComponent(path)) {
+            return named
+        }
+        // Android Studio's "No Skin".
+        guard path != "_no_skin", config["showDeviceFrame"] != "no", let model = deviceTypeId,
+              let artwork = Sdk.modelArtwork(model, in: models()), let display = LayoutNode.display(ofSkin: artwork),
+              let width = config["hw.lcd.width"].flatMap(Double.init), let height = config["hw.lcd.height"].flatMap(Double.init)
+        else { return nil }
+        // The resolution may have been changed; the frame would not fit then.
+        return (min(width, height), max(width, height)) == (min(display.width, display.height), max(display.width, display.height)) ? artwork : nil
     }
     /// A foldable skin's artwork for the outer display, shown while the device is closed: `closed` beside
     /// the `default` folder (Pixel Fold models).

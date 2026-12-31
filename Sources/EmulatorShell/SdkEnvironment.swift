@@ -75,7 +75,7 @@ struct SdkFolder: Identifiable, Hashable {
         let path = url.standardizedFileURL.path
         guard !added.contains(path) else { return }
         added.append(path)
-        UserDefaults.standard.set(added, forKey: Sdk.addedKey)
+        UserDefaults.keep(added, forKey: Sdk.addedKey)
     }
 
     /// `Pkg.Revision` from a package's `source.properties`.

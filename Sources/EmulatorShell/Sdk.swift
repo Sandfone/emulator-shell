@@ -10,6 +10,43 @@ enum Sdk {
         }
     }
 
+    /// Where a model's artwork is looked for by its name: the SDK's skins, then the ones Android Studio brings along. It
+    /// copies them to the SDK only for the devices it creates itself.
+    static var modelArtworkFolders: [URL] {
+        [root.appendingPathComponent("skins")] + androidStudios.map {
+            #if os(macOS)
+            $0.appendingPathComponent("Contents/plugins/android/resources/device-art-resources")
+            #else
+            $0.appendingPathComponent("plugins/android/resources/device-art-resources")
+            #endif
+        }
+    }
+
+    /// The artwork of a device definition such as `pixel_9_pro`.
+    static func modelArtwork(_ id: String, in folders: [URL] = modelArtworkFolders) -> URL? {
+        guard !id.isEmpty, !id.hasPrefix("."), !id.contains("/") else { return nil }
+        return folders.lazy.compactMap { skinArtwork(in: $0.appendingPathComponent(id)) }.first
+    }
+
+    private static var androidStudios: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        #if os(macOS)
+        let places = [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")], prefix = "Android Studio"
+        #else
+        let places = [URL(fileURLWithPath: "/opt"), URL(fileURLWithPath: "/usr/local"), home,
+                      home.appendingPathComponent(".local/share/JetBrains/Toolbox/apps")], prefix = "android-studio"
+        #endif
+        let found = places.flatMap { place in
+            ((try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? [])
+                .filter { $0.hasPrefix(prefix) }.sorted().map { place.appendingPathComponent($0) }
+        }
+        #if os(macOS)
+        return found
+        #else
+        return found + [URL(fileURLWithPath: "/snap/android-studio/current")]
+        #endif
+    }
+
     /// The folder the user picked (`Android SDK…`, or a folder chosen on the onboarding page).
     static let chosenKey = "sdkPath"
     /// Folders the user added in the Android SDK sheet, offered there again.

@@ -61,6 +61,8 @@ final class DeviceManager {
     var bootProblems: [String: String] = [:]
     /// Pids of the emulators being ended that no window here started, by AVD (see `EmulatorEnding`).
     var ending: [String: Int32] = [:]
+    /// Emulators of other computers whose window opens once they have started, by device id.
+    @ObservationIgnored private var opening: [String: Task<Void, Never>] = [:]
     /// AVDs being looked at before their window opens.
     @ObservationIgnored private var attaching: Set<String> = []
     /// Phones and tablets connected over USB or Wi-Fi.
@@ -90,14 +92,14 @@ final class DeviceManager {
     var availableImagesUpdated: Date?
 
     /// Whether `Sdk.root` holds an SDK; without one the detail pane shows the onboarding pages.
-    private(set) var sdkInstalled = Sdk.isInstalled
+    var sdkInstalled = Sdk.isInstalled
     /// Looked at only while there is no SDK: downloading one needs Java first.
-    private(set) var java: JavaStatus = .missing
+    var java: JavaStatus = .missing
     /// Why the folder the user just picked was refused, on the onboarding page.
     var sdkFolderError: String?
     var javaFolderError: String?
     let installer = SdkInstaller()
-    @ObservationIgnored private var sdkRoot = Sdk.root
+    @ObservationIgnored var sdkRoot = Sdk.root
 
     private(set) var sessionStates: [String: DeviceSession.State] = [:]
     private var external: [String: RunningEmulator] = [:]
@@ -108,7 +110,7 @@ final class DeviceManager {
     @ObservationIgnored private var withoutWindow: [String: EmulatorProcess] = [:]
     /// Devices being restarted, with the arguments they start again with once stopped.
     @ObservationIgnored private var restarting: [String: [String]] = [:]
-    @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var downloadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var availableImages: [SystemImage] = []
     @ObservationIgnored private var timer: Timer?
 
@@ -137,75 +139,16 @@ final class DeviceManager {
 
     // MARK: - SDK
 
-    /// The onboarding pages replace the detail pane while there is no SDK, and stay through a download
-    /// (the first part to arrive already makes the folder an SDK) and its failure.
-    var showsOnboarding: Bool { !sdkInstalled || installer.phase == .installing || installer.phase == .failed }
-
-    /// Looks for the SDK and Java again: when the app comes to the front, the user may have installed or moved
-    /// either meanwhile.
-    func refreshEnvironment() {
-        guard !installer.isInstalling else { return }
-        Sdk.refresh()
-        if Sdk.root != sdkRoot || Sdk.isInstalled != sdkInstalled {
-            sdkChanged()
-        } else {
-            if !sdkInstalled { java = Java.status }
-            installer.refreshStatuses()
-            reload()
-        }
-    }
-
-    /// Everything read from the SDK is read again from the one now in use.
-    func sdkChanged() {
-        Sdk.refresh()
-        sdkRoot = Sdk.root
-        sdkInstalled = Sdk.isInstalled
-        java = sdkInstalled ? java : Java.status
-        sdkFolderError = nil
-        installer.refreshStatuses()
-        deviceTypes = []
-        reload()
-        phones.sdkChanged()
-        Task { await loadDeviceTypes() }
-    }
-
-    /// Uses `folder` from now on, also when launched with `ANDROID_HOME` set.
-    func useSdk(_ folder: URL) {
-        UserDefaults.standard.set(folder.standardizedFileURL.path, forKey: Sdk.chosenKey)
-        SdkFolder.remember(folder)
-        sdkChanged()
-    }
-
-    /// The onboarding page's 选择 SDK 文件夹…: a folder that holds no SDK is refused there. Picking its parent
-    /// (`~/Library/Android`) is taken to mean the `sdk` inside.
+    /// The onboarding page's 选择 SDK 文件夹….
     func chooseSdkFolder() {
-        guard let picked = Self.pickFolder(message: "选择 Android SDK 所在的文件夹（含有 emulator、platform-tools 的那个）",
-                                           startingAt: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library"))
-        else { return }
-        if let folder = [picked, picked.appendingPathComponent("sdk")].first(where: Sdk.isSdk) {
-            useSdk(folder)
-        } else {
-            sdkFolderError = "「\(picked.lastPathComponent)」不是 Android SDK 文件夹：里面没有 emulator、platform-tools 或 cmdline-tools。"
-        }
+        if let picked = Self.pickFolder(message: "选择 Android SDK 所在的文件夹（含有 emulator、platform-tools 的那个）",
+                                        startingAt: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")) { takeSdkFolder(picked) }
     }
 
-    /// The onboarding page's 选择 Java 位置…: a JDK's home folder or its `.jdk` bundle, version 17 or later.
+    /// The onboarding page's 选择 Java 位置…: a JDK's home folder or its `.jdk` bundle.
     func chooseJava() {
-        guard let picked = Self.pickFolder(message: "选择 Java 17 或更高版本的文件夹（JDK 的 Home 文件夹或 .jdk）",
-                                           startingAt: URL(fileURLWithPath: "/Library/Java/JavaVirtualMachines"))
-        else { return }
-        guard let home = Java.normalizedHome(picked), let version = Java.version(ofHome: home) else {
-            javaFolderError = "「\(picked.lastPathComponent)」里没有 Java（找不到 bin/java）。"
-            return
-        }
-        guard version.major >= Java.minimumVersion else {
-            javaFolderError = "「\(picked.lastPathComponent)」是 Java \(version.text)，需要 \(Java.minimumVersion) 或更高版本。"
-            return
-        }
-        javaFolderError = nil
-        UserDefaults.standard.set(home.path, forKey: Java.chosenKey)
-        Java.refresh()
-        java = Java.status
+        if let picked = Self.pickFolder(message: "选择 Java 17 或更高版本的文件夹（JDK 的 Home 文件夹或 .jdk）",
+                                        startingAt: URL(fileURLWithPath: "/Library/Java/JavaVirtualMachines")) { takeJava(picked) }
     }
 
     static func pickFolder(message: String, startingAt folder: URL) -> URL? {
@@ -301,6 +244,49 @@ final class DeviceManager {
         phones.mirror(device.id, cascade: sessions.count + phones.sessions.count)
     }
 
+    // MARK: - Emulators of other computers
+
+    /// Starts an emulator of another computer and shows it once it has booted, as starting one here does.
+    func start(_ avd: PeerAvd, on link: PeerLink, coldBoot: Bool = false) {
+        link.start(avd, coldBoot: coldBoot)
+        showOnceStarted(link.deviceId(avd.id)) { [weak link] in
+            guard let link, let now = link.avds.first(where: { $0.id == avd.id }) else { return .over }
+            guard link.state == .online else { return .unknown }
+            return switch now.state {
+            case .booting: .starting
+            // One that cannot get through its boot says so in its row.
+            case .running: now.failure.isEmpty ? .running : .over
+            case .stopping: .over
+            default: .stopped
+            }
+        }
+    }
+
+    func start(_ avd: RemoteAvd, on link: RemoteHostLink) {
+        link.start(avd.id)
+        showOnceStarted(link.deviceId(avd.id)) { [weak link] in
+            guard let link, link.avds.contains(where: { $0.id == avd.id }) else { return .over }
+            return switch link.state(of: avd.id) {
+            case .stopped: .stopped
+            case .starting: .starting
+            case .running: .running
+            case .stopping: .over
+            case .unknown: .unknown
+            }
+        }
+    }
+
+    private func showOnceStarted(_ id: String, _ state: @escaping @MainActor () -> StartWatch.State) {
+        opening[id]?.cancel()
+        opening[id] = Task {
+            var watch = StartWatch(at: Date())
+            while !Task.isCancelled, !phones.isMirroring(id), watch.goesOn(state(), at: Date()) {
+                if watch.isRunning, let device = phones.device(id), device.isOnline, device.info != nil { return mirror(device) }
+                try? await Task.pause(for: .milliseconds(300))
+            }
+        }
+    }
+
     func status(of avd: Avd) -> Status {
         switch sessionStates[avd.id] {
         case .booting: return .booting
@@ -323,7 +309,11 @@ final class DeviceManager {
         owners = owners.filter { pids.contains($0.key) }
     }
 
-    private func measureSizes() {
+    func rescanImages() {
+        images = SystemImage.merge(installed: SystemImage.scanInstalled(), available: availableImages)
+    }
+
+    func measureSizes() {
         let folders = avds.map { ($0.id, $0.folder) }
         let installed = images.filter { $0.status == .installed }.map { ($0.id, $0.folder) }
         Task { [weak self] in
@@ -336,7 +326,7 @@ final class DeviceManager {
         }
     }
 
-    private func loadDeviceTypes() async {
+    func loadDeviceTypes() async {
         // Without avdmanager or Java there is nothing to read; the onboarding page or the form says why.
         guard sdkInstalled, FileManager.default.isExecutableFile(atPath: Sdk.tool("avdmanager").path),
               case .found = Java.status else { return }
@@ -360,7 +350,7 @@ final class DeviceManager {
                 try? output.write(to: Self.listCache, atomically: true, encoding: .utf8)
                 availableImages = SystemImage.parseAvailable(output)
                 availableImagesUpdated = Date()
-                images = SystemImage.merge(installed: SystemImage.scanInstalled(), available: availableImages)
+                rescanImages()
             } catch {
                 Log.error("sdkmanager --list failed: \(error)")
             }
@@ -581,34 +571,12 @@ final class DeviceManager {
 
     // MARK: - Creating and editing
 
-    func imageProblem(_ form: AvdForm, category: DeviceCategory) -> String? {
-        guard let image = images.first(where: { $0.id == form.imageId }), image.family == category.family else {
-            return "还没有安装\(category.title)可用的系统镜像。"
-        }
-        if let progress = downloads[image.id] { return "正在下载 \(image.apiLabel)（\(Int(progress * 100))%）…" }
-        if image.status == .broken { return "这个镜像目录是空的，安装没有完成。重新下载后才能使用。" }
-        if image.status == .available { return "这个镜像还没有下载。" }
-        if !image.runsOnThisMac { return "这个镜像是 \(image.platformLabel) 平台的，这台 Mac（\(HostPlatform.chip)）运行不了。请换一个 \(HostPlatform.label) 平台的镜像。" }
-        return nil
-    }
-
     func submit(_ form: AvdForm) {
         busy.insert("form")
         Task {
             defer { busy.remove("form") }
             do {
-                switch form.mode {
-                case .create:
-                    let id = try await create(form)
-                    reload()
-                    selection = id
-                    note = nil
-                case let .edit(id):
-                    guard let avd = avds.first(where: { $0.id == id }) else { return }
-                    try apply(form, to: avd, creating: false)
-                    reload()
-                    note = "已保存。改动在下次启动时生效。"
-                }
+                if let created = try await save(form) { selection = created }
                 sheet = nil
             } catch {
                 errorMessage = error.localizedDescription
@@ -616,92 +584,12 @@ final class DeviceManager {
         }
     }
 
-    func duplicate(_ avd: Avd) {
-        var form = editForm(for: avd)
-        form.mode = .create
-        form.name = uniqueName("\(avd.name) 副本")
-        submit(form)
-    }
-
     // MARK: - Removing
 
-    /// Deletes the user data and snapshots, as a factory reset; the next boot starts like a new device.
-    func wipe(_ avd: Avd) {
-        eraseData(of: avd)
-        note = "数据已擦除，下次启动会像新机一样开机。"
-        measureSizes()
-    }
-
-    func delete(_ avd: Avd) {
-        busy.insert(avd.id)
-        Task {
-            defer { busy.remove(avd.id) }
-            do {
-                _ = try await Sdk.run("avdmanager", ["delete", "avd", "-n", avd.id])
-                note = nil
-                reload()
-            } catch {
-                errorMessage = "无法删除“\(avd.name)”：\(error.localizedDescription)"
-            }
-        }
-    }
+    func duplicate(_ avd: Avd) { submit(copyForm(of: avd)) }
 
     func reveal(_ avd: Avd) {
         NSWorkspace.shared.activateFileViewerSelecting([avd.folder])
-    }
-
-    // MARK: - System images
-
-    func download(_ image: SystemImage) {
-        guard downloads[image.id] == nil else { return }
-        downloads[image.id] = 0
-        let package = image.package
-        downloadTasks[image.id] = Task {
-            defer {
-                downloads[image.id] = nil
-                downloadTasks[image.id] = nil
-            }
-            do {
-                // An interrupted install leaves an empty folder that sdkmanager treats as installed.
-                let folder = image.folder
-                if image.status == .broken, (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty == true {
-                    try FileManager.default.removeItem(at: folder)
-                }
-                _ = try await Sdk.run("sdkmanager", ["--install", package], input: String(repeating: "y\n", count: 8)) { line in
-                    guard let range = line.range(of: #"[0-9]+(?=%)"#, options: .regularExpression),
-                          let percent = Double(line[range]) else { return }
-                    Task { @MainActor in
-                        if self.downloads[image.id] != nil { self.downloads[image.id] = percent / 100 }
-                    }
-                }
-            } catch is CancellationError {
-            } catch {
-                errorMessage = "无法下载 \(image.apiLabel)：\(error.localizedDescription)"
-            }
-            images = SystemImage.merge(installed: SystemImage.scanInstalled(), available: availableImages)
-            measureSizes()
-        }
-    }
-
-    func cancelDownload(_ image: SystemImage) {
-        downloadTasks[image.id]?.cancel()
-    }
-
-    func isInUse(_ image: SystemImage) -> Bool {
-        avds.contains { $0.sysdir == image.sysdir }
-    }
-
-    func uninstall(_ image: SystemImage) {
-        busy.insert(image.id)
-        Task {
-            defer { busy.remove(image.id) }
-            do {
-                _ = try await Sdk.run("sdkmanager", ["--uninstall", image.package])
-            } catch {
-                errorMessage = "无法删除 \(image.apiLabel)：\(error.localizedDescription)"
-            }
-            images = SystemImage.merge(installed: SystemImage.scanInstalled(), available: availableImages)
-        }
     }
 
     // MARK: - Quitting
@@ -720,5 +608,30 @@ final class DeviceManager {
 
     func stopAllSessions() {
         DeviceSession.stopAll(Array(sessions.values))
+    }
+}
+
+/// Whether to go on waiting for an emulator another computer was asked to start.
+struct StartWatch {
+    /// `unknown`: that computer cannot be reached just now. `over`: no window is to open any more.
+    enum State { case stopped, starting, running, unknown, over }
+
+    private let began: Date
+    private var hasStarted = false
+    private(set) var isRunning = false
+
+    init(at date: Date) { began = date }
+
+    mutating func goesOn(_ state: State, at date: Date) -> Bool {
+        isRunning = state == .running
+        switch state {
+        case .over: return false
+        case .starting, .running: hasStarted = true
+        // Until the request has got there; afterwards it was stopped, or did not make it.
+        case .stopped: if hasStarted || date.timeIntervalSince(began) > 30 { return false }
+        case .unknown: break
+        }
+        // A window that late would be a surprise.
+        return date.timeIntervalSince(began) < 600
     }
 }

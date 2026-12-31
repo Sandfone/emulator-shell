@@ -224,6 +224,11 @@ struct RemoteAvd: Identifiable, Hashable {
         guard let width = config["hw.lcd.width"], let height = config["hw.lcd.height"] else { return nil }
         return "\(width) × \(height)"
     }
+    var model: MirroredModel? {
+        guard let type = config["hw.device.name"], let width = config["hw.lcd.width"].flatMap({ Int($0) }),
+              let height = config["hw.lcd.height"].flatMap({ Int($0) }) else { return nil }
+        return MirroredModel(type: type, width: width, height: height)
+    }
     /// "API 35", from `system-images/android-35/google_apis_playstore/x86_64/`.
     var apiLabel: String? {
         config["image.sysdir.1"]?.split(separator: "/").first { $0.hasPrefix("android-") }.map { "API \($0.dropFirst("android-".count))" }

@@ -14,7 +14,7 @@ struct NetworkStatus {
     }
 
     static let speeds = [
-        Profile(id: "full", name: "不限速", detail: "以 Mac 的网络速度", values: [0, 0]),
+        Profile(id: "full", name: "不限速", detail: "以\(HostPlatform.computer)的网络速度", values: [0, 0]),
         Profile(id: "lte", name: "4G LTE", detail: "下行 173 Mbps · 上行 58 Mbps", values: [173_000_000, 58_000_000]),
         Profile(id: "hsdpa", name: "3G HSDPA", detail: "下行 14 Mbps · 上行 5.8 Mbps", values: [13_980_000, 5_760_000]),
         Profile(id: "umts", name: "3G UMTS", detail: "384 kbps", values: [384_000, 384_000]),

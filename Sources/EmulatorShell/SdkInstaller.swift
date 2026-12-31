@@ -1,5 +1,12 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 import Observation
 
 /// Installs the SDK parts this app needs (cmdline-tools, the emulator, platform-tools) into the default SDK
@@ -26,7 +33,7 @@ final class SdkInstaller {
         var folder: String { id.replacingOccurrences(of: ";", with: "/") }
     }
 
-    /// One download from the repository, for this Mac.
+    /// One download from the repository, for this computer.
     struct Archive: Equatable {
         let url: URL
         let size: Int64
@@ -39,7 +46,9 @@ final class SdkInstaller {
 
     enum Phase: Equatable { case idle, installing, failed, done }
 
-    static let repository = URL(string: "https://dl.google.com/android/repository/repository2-3.xml")!
+    /// `EMULATOR_SHELL_SDK_REPOSITORY` names another one, for trying the installer without downloading an SDK.
+    static let repository = URL(string: ProcessInfo.processInfo.environment["EMULATOR_SHELL_SDK_REPOSITORY"]
+        ?? "https://dl.google.com/android/repository/repository2-3.xml")!
 
     private(set) var components: [Component] = [
         Component(id: "cmdline-tools;latest", title: "命令行工具", detail: "cmdline-tools，新建设备和下载系统镜像用"),
@@ -96,7 +105,7 @@ final class SdkInstaller {
         for index in components.indices {
             let installed = FileManager.default.fileExists(atPath: target.appendingPathComponent(components[index].folder).appendingPathComponent("source.properties").path)
             if installed {
-                components[index].status = .installed
+                if components[index].status != .installed { components[index].status = .installed }
             } else if components[index].status == .installed {
                 components[index].status = .pending
             }
@@ -116,11 +125,7 @@ final class SdkInstaller {
         loadingManifest = true
         defer { loadingManifest = false }
         do {
-            let (data, response) = try await URLSession.shared.data(from: Self.repository)
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                throw InstallError("SDK 仓库返回了 HTTP \(http.statusCode)")
-            }
-            try parse(data)
+            try parse(try await Download.data(from: Self.repository))
             manifestError = nil
         } catch {
             Log.error("cannot read the SDK repository: \(error)")
@@ -140,6 +145,11 @@ final class SdkInstaller {
             if let id = license.attribute(forName: "id")?.stringValue { licenses[id] = license.stringValue }
         }
         let stable = elements("//channel", in: document).first { $0.stringValue == "stable" }?.attribute(forName: "id")?.stringValue ?? "channel-0"
+        #if os(macOS)
+        let system = "macosx"
+        #else
+        let system = "linux"
+        #endif
         #if arch(arm64)
         let arch = "aarch64"
         #else
@@ -153,11 +163,11 @@ final class SdkInstaller {
             }
             guard let package else { throw InstallError("SDK 仓库里没有 \(id)") }
             let archive = elements("archives/archive", in: package).first {
-                text("host-os", in: $0) == "macosx" && [nil, arch].contains(text("host-arch", in: $0))
+                text("host-os", in: $0) == system && [nil, arch].contains(text("host-arch", in: $0))
             }
             guard let archive, let name = text("complete/url", in: archive), let url = URL(string: name, relativeTo: Self.repository),
                   let size = text("complete/size", in: archive).flatMap({ Int64($0) }), let sha1 = text("complete/checksum", in: archive)
-            else { throw InstallError("SDK 仓库里没有适用于这台 Mac 的 \(id)") }
+            else { throw InstallError("SDK 仓库里没有适用于\(HostPlatform.computer)的 \(id)") }
             let revision = ["major", "minor", "micro", "preview"].compactMap { text("revision/\($0)", in: package) }
             let typeDetails = elements("type-details", in: package).first?
                 .attribute(forName: "xsi:type")?.stringValue?.split(separator: ":").last.map(String.init) ?? "genericDetailsType"
@@ -209,10 +219,9 @@ final class SdkInstaller {
             } catch is CancellationError {
                 reset()
                 return
-            } catch let error as URLError where error.code == .cancelled {
-                reset()
-                return
             } catch {
+                // A stopped download has an error of its own.
+                if Task.isCancelled { return reset() }
                 Log.error("cannot install \(components[index].id): \(error)")
                 components[index].status = .failed(Self.describe(error))
                 phase = .failed
@@ -262,7 +271,7 @@ final class SdkInstaller {
         try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Something half there (no source.properties) goes to the Trash rather than being overwritten.
         if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.trashItem(at: destination, resultingItemURL: nil)
+            try moveToTrash(destination)
         }
         try fileManager.moveItem(at: content, to: destination)
     }
@@ -331,12 +340,13 @@ final class SdkInstaller {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 process.terminationHandler = { process in
+                    let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    try? errors.fileHandleForReading.close()
                     if process.terminationStatus == 0 {
                         continuation.resume()
                     } else if process.terminationReason == .uncaughtSignal {
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                         continuation.resume(throwing: InstallError("解压失败：\(message.trimmingCharacters(in: .whitespacesAndNewlines))"))
                     }
                 }
@@ -349,6 +359,7 @@ final class SdkInstaller {
 
     static func describe(_ error: Error) -> String {
         if let error = error as? InstallError { return error.message }
+        #if canImport(Darwin)
         if let error = error as? URLError {
             switch error.code {
             case .notConnectedToInternet: return "没有网络连接"
@@ -358,6 +369,7 @@ final class SdkInstaller {
             default: return error.localizedDescription
             }
         }
+        #endif
         let nsError = error as NSError
         if nsError.domain == NSCocoaErrorDomain, nsError.code == NSFileWriteOutOfSpaceError { return "磁盘空间不足" }
         return error.localizedDescription
@@ -370,6 +382,9 @@ struct InstallError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+#if canImport(Darwin)
+private func moveToTrash(_ url: URL) throws { try FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+
 /// A download to a file, reporting the bytes received so far. Cancelling the task stops it.
 private final class Download: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
@@ -381,6 +396,12 @@ private final class Download: NSObject, URLSessionDownloadDelegate, @unchecked S
     private init(destination: URL, progress: @escaping @Sendable (Int64) -> Void) {
         self.destination = destination
         self.progress = progress
+    }
+
+    static func data(from url: URL) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(from: url)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw InstallError("SDK 仓库返回了 HTTP \(http.statusCode)") }
+        return data
     }
 
     static func file(from url: URL, to destination: URL, progress: @escaping @Sendable (Int64) -> Void) async throws {
@@ -426,3 +447,47 @@ private final class Download: NSObject, URLSessionDownloadDelegate, @unchecked S
         continuation = nil
     }
 }
+#else
+/// Downloads with curl: Foundation's networking would have to be linked in with a libcurl of its own.
+private enum Download {
+    static func data(from url: URL) async throws -> Data {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("emulator-shell-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await self.file(from: url, to: file) { _ in }
+        return try Data(contentsOf: file)
+    }
+
+    static func file(from url: URL, to destination: URL, progress: @escaping @Sendable (Int64) -> Void) async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.arguments = ["--fail", "--silent", "--location", "--proto", "=https,file", "--connect-timeout", "20",
+                             "--speed-time", "60", "--speed-limit", "1", "--output", destination.path, url.absoluteString]
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        let watch = Task.detached {
+            while !Task.isCancelled {
+                try? await Task.pause(for: .milliseconds(500))
+                if let size = try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int { progress(Int64(size)) }
+            }
+        }
+        defer { watch.cancel() }
+        let status = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+                process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+                do { try process.run() } catch { continuation.resume(throwing: InstallError("缺少下载用的 curl")) }
+            }
+        } onCancel: { if process.isRunning { process.terminate() } }
+        try Task.checkCancellation()
+        // curl's exit codes.
+        switch status {
+        case 0: return
+        case 6, 7: throw InstallError("连不上 \(url.host ?? "下载服务器")")
+        case 22: throw InstallError("服务器拒绝了下载")
+        case 23: throw InstallError("写入失败，磁盘空间可能不足")
+        case 28: throw InstallError("连接超时")
+        case 18, 52, 55, 56: throw InstallError("网络连接中断")
+        default: throw InstallError("下载失败（curl \(status)）")
+        }
+    }
+}
+#endif
