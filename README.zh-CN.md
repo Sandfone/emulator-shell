@@ -246,7 +246,15 @@ Android 自身的展开动画（屏幕从铰链处亮起、图标从中间向外
 
 ## Linux
 
-Linux 版与 macOS 版在同一个 Swift 包里：互联协议、配对、AVD、adb 是同一份代码，界面用 GTK 4 和 libadwaita 重写，在 `Sources/EmulatorShell/Linux`。目前能管理本机和其他电脑上的模拟器、互相发现和配对、自动连接 adb，并在窗口里显示和操作它们；还没有声音、编辑和擦除、物理设备、SDK 安装。在 Ubuntu 26.04（x86_64）上测试过。
+Linux 版与 macOS 版在同一个 Swift 包里：互联协议、配对、AVD、adb、SDK 安装是同一份代码，界面用 GTK 4 和 libadwaita 重写，在 `Sources/EmulatorShell/Linux`。在 Ubuntu 26.04（x86_64）上测试过。
+
+- **模拟器**（本机和其他电脑上的）：新建、编辑、复制、擦除、删除、启动、冷启动、停止，下载和删除系统镜像。
+- **设备窗口**：和 Mac 版一样只有设备本身，四周直接是桌面。指针移到设备顶部时出现标题栏，设备下方是按键胶囊，折叠屏右侧有姿态栏。拖动边框、标题栏或胶囊移动窗口，拖动设备的角缩放，点设备旁边的空白处会点到后面的窗口。
+- **窗口里的功能**：带设备外壳（先用 SDK 里的外壳图，没有就用已安装的 Android Studio 自带的，都没有时用简易边框）；截图，录制带声音的 MP4，播放声音，双向同步剪贴板，旋转和折叠；“更多”面板里有位置、网络、电池、来电与短信、指纹、麦克风、亮度、快照、折叠姿态。
+- **物理设备**：USB 和 Wi‑Fi，可用二维码或配对码配对。
+- **Android SDK**：没有时可以直接安装，有多份时可以选择。
+
+没有的：让 Android Studio 和 Flutter 在本应用里打开设备的 SDK 转发器，以及命令行工具。
 
 安装：下载 `EmulatorShell-<version>-amd64.deb`，在它所在的文件夹运行下面这行，之后从应用列表打开 Emulator Shell。卸载用 `sudo apt remove emulator-shell`，模拟器和设置都会保留。
 
@@ -269,7 +277,11 @@ swift run EmulatorShell
 - 要让其他电脑连进来，防火墙需放行 TCP 47613：`sudo ufw allow 47613/tcp`，装了安装包也可以写 `sudo ufw allow EmulatorShell`。安装包不会自己改防火墙。
 - 找其他电脑靠系统的 Avahi 服务。
 - 本机和其他电脑的模拟器都经 scrcpy 投屏：鼠标是手指，右键返回，中键回主屏幕，按住 Ctrl 拖动是双指缩放；键盘直接输入，Ctrl+V 把电脑的剪贴板粘贴到设备。把 APK 拖进窗口会安装，其他文件存到“下载”。关闭窗口不会停止模拟器。
-- 视频由系统的 GStreamer 解码，程序运行时才加载；桌面版 Ubuntu 通常已有，没有时：`sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav`。
+- 移动和缩放窗口由桌面完成（Wayland 不让 App 自己来），所以缩放时不会吸附到特定大小。设备上方的空白不接收指针，标题栏要从设备顶部唤出。窗口按钮按桌面设置的位置显示，没有最大化。
+- 视频、声音和录屏都用系统的 GStreamer，程序运行时才加载；安装包会一起装上，否则：`sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav`。
+- 截图存到“图片”文件夹，录屏存到“视频”文件夹。
+- USB 手机显示“没有权限”时需要对应厂商的规则：`sudo apt install android-sdk-platform-tools-common`，然后重新插上；它的页面上也有这条命令。
+- SDK 装到 `~/Android/Sdk`，用 `curl` 和 `unzip`。它的工具需要 Java 17 或更高版本：`sudo apt install openjdk-21-jre-headless`。
 - 没有 X 显示（XWayland 也算）时，模拟器改用软件渲染，因为用 GPU 会卡在启动。
 
 ## Windows

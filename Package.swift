@@ -18,11 +18,11 @@ let sdkPath: String? = {
 // leaves out the files listed here, the Mac `Linux/`.
 #if os(Linux)
 let excluded = [
-    "AppDelegate", "ClipboardSync", "DeviceAudio", "DeviceChrome", "DeviceControls", "DeviceManager",
+    "AppDelegate", "ClipboardSync", "DeviceAudio", "DeviceChrome", "DeviceManager",
     "DeviceSession", "DeviceShellView", "DeviceSkin", "DeviceView", "FoldAnimation", "FramePipeline",
-    "GuestLogWatch", "H264Decoder", "KeyMapping", "ManagerViews", "MorePanel", "NetworkControls", "PairingSheet", "PeerDiscovery",
+    "GuestLogWatch", "H264Decoder", "KeyMapping", "ManagerViews", "MorePanel", "PairingSheet", "PeerDiscovery",
     "PeerViews", "PhysicalDevices", "PhysicalMorePanel", "PhysicalViews", "RemoteHosts", "RemoteScripts",
-    "RemoteShell", "RemoteViews", "ScreenRecorder", "SdkInstaller", "SdkOnboardingViews", "TvRemote",
+    "RemoteShell", "RemoteViews", "ScreenRecorder", "SdkOnboardingViews", "TvRemote",
     "ZoomAnimation", "main",
 ].map { "\($0).swift" }
 let platformTargets: [Target] = [.systemLibrary(name: "CGtk", pkgConfig: "libadwaita-1", providers: [.apt(["libadwaita-1-dev"])])]

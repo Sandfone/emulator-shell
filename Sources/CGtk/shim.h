@@ -178,8 +178,8 @@ static inline void es_alert_add(gpointer dialog, const char *id, const char *lab
 
 // A mirrored device's window.
 
-/// Takes `bytes` over (from g_malloc). NULL if GTK cannot show it.
-static inline GdkTexture *es_i420_texture(void *bytes, gsize size, int width, int height, gsize luma, gsize chroma,
+/// Takes `bytes` over (from g_malloc) and leaves a reference to them in `kept`. NULL if GTK cannot show it.
+static inline GdkTexture *es_i420_texture(void *bytes, gsize size, GBytes **kept, int width, int height, gsize luma, gsize chroma,
                                           gsize u, gsize v, guint matrix, gboolean full) {
     // Made once for each kind of video, of which there are four.
     static GdkColorState *states[2][2];
@@ -210,7 +210,7 @@ static inline GdkTexture *es_i420_texture(void *bytes, gsize size, int width, in
     if (*state) gdk_memory_texture_builder_set_color_state(builder, *state);
     GdkTexture *texture = gdk_memory_texture_builder_build(builder);
     g_object_unref(builder);
-    g_bytes_unref(data);
+    *kept = data;
     return texture;
 }
 
@@ -232,11 +232,15 @@ static inline void es_overlay_set(gpointer overlay, GtkWidget *child, GtkWidget 
 }
 static inline void es_toast_set_child(gpointer overlay, GtkWidget *child) { adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(overlay), child); }
 /// Instead of the one shown, or how it went would wait until "installing…" has had its time.
-static inline void es_toast(gpointer overlay, const char *text) {
-    adw_toast_overlay_dismiss_all(ADW_TOAST_OVERLAY(overlay));
+static inline AdwToast *es_toast_new(const char *text, const char *button) {
     AdwToast *toast = adw_toast_new("");
     adw_toast_set_use_markup(toast, FALSE);
     adw_toast_set_title(toast, text);
+    if (button) adw_toast_set_button_label(toast, button);
+    return toast;
+}
+static inline void es_toast(gpointer overlay, AdwToast *toast) {
+    adw_toast_overlay_dismiss_all(ADW_TOAST_OVERLAY(overlay));
     adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(overlay), toast);
 }
 
@@ -322,6 +326,7 @@ static inline void es_watch_input(GtkWidget *widget, EsInput callbacks) {
     g_signal_connect(drag, "drag-update", G_CALLBACK(es_drag_update), in);
     g_signal_connect(drag, "drag-end", G_CALLBACK(es_drag_end), in);
     gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(drag));
+    g_object_set_data(G_OBJECT(widget), "es-drag", drag);
 
     GtkGesture *click = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), 0);
@@ -369,3 +374,414 @@ static inline void es_clipboard_read(GtkWidget *widget, EsTextCallback callback,
     gdk_clipboard_read_text_async(gtk_widget_get_clipboard(widget), NULL, es_clipboard_done, paste);
 }
 static inline void es_clipboard_write(GtkWidget *widget, const char *text) { gdk_clipboard_set_text(gtk_widget_get_clipboard(widget), text); }
+
+// Menus.
+
+static inline GMenuModel *es_menu_model(gpointer object) { return G_MENU_MODEL(object); }
+static inline void es_menu_add(gpointer group, const char *name, gboolean enabled, GCallback callback, gpointer data, GClosureNotify destroy) {
+    GSimpleAction *action = g_simple_action_new(name, NULL);
+    g_simple_action_set_enabled(action, enabled);
+    g_signal_connect_data(action, "activate", callback, data, destroy, 0);
+    g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(action));
+    g_object_unref(action);
+}
+static inline void es_menu_use(GtkWidget *widget, gpointer group) { gtk_widget_insert_action_group(widget, "m", G_ACTION_GROUP(group)); }
+static inline GtkWidget *es_menu_button(gpointer menu, const char *icon, const char *tooltip) {
+    GtkWidget *button = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), icon);
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(button), G_MENU_MODEL(menu));
+    gtk_widget_set_tooltip_text(button, tooltip);
+    return button;
+}
+
+/// Calls back on a right click, with where it was.
+typedef void (*EsPointCallback)(double x, double y, gpointer data);
+typedef struct { EsPointCallback callback; gpointer data; GDestroyNotify destroy; } EsPoint;
+static inline void es_right_pressed(GtkGestureClick *click, int count, double x, double y, gpointer data) {
+    gtk_gesture_set_state(GTK_GESTURE(click), GTK_EVENT_SEQUENCE_CLAIMED);
+    ((EsPoint *)data)->callback(x, y, ((EsPoint *)data)->data);
+}
+static inline void es_point_free(gpointer data, GClosure *closure) {
+    ((EsPoint *)data)->destroy(((EsPoint *)data)->data);
+    g_free(data);
+}
+static inline void es_on_right_click(GtkWidget *widget, EsPointCallback callback, gpointer data, GDestroyNotify destroy) {
+    EsPoint *point = g_new(EsPoint, 1);
+    *point = (EsPoint){ callback, data, destroy };
+    GtkGesture *click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
+    g_signal_connect_data(click, "pressed", G_CALLBACK(es_right_pressed), point, es_point_free, 0);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(click));
+}
+static inline gboolean es_unparent(gpointer widget) { gtk_widget_unparent(GTK_WIDGET(widget)); g_object_unref(widget); return G_SOURCE_REMOVE; }
+// After the chosen item has run: it is told of only once the menu has closed.
+static inline void es_menu_closed(GtkPopover *popover, gpointer data) { g_idle_add(es_unparent, g_object_ref(popover)); }
+/// `parent` stays as long as its window, unlike a list's rows, which may be replaced while the menu is open.
+static inline void es_menu_popup(gpointer menu, gpointer group, GtkWidget *parent, double x, double y) {
+    GtkWidget *popover = gtk_popover_menu_new_from_model(G_MENU_MODEL(menu));
+    es_menu_use(popover, group);
+    gtk_widget_set_parent(popover, parent);
+    gtk_widget_set_halign(popover, GTK_ALIGN_START);
+    gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+    GdkRectangle at = { (int)x, (int)y, 1, 1 };
+    gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
+    g_signal_connect(popover, "closed", G_CALLBACK(es_menu_closed), NULL);
+    gtk_popover_popup(GTK_POPOVER(popover));
+}
+static inline gboolean es_translate(GtkWidget *from, GtkWidget *to, double *x, double *y) {
+    graphene_point_t point = GRAPHENE_POINT_INIT((float)*x, (float)*y), result;
+    if (!gtk_widget_compute_point(from, to, &point, &result)) return FALSE;
+    *x = result.x;
+    *y = result.y;
+    return TRUE;
+}
+
+// Forms and lists.
+
+static inline AdwExpanderRow *es_expander_row(gpointer object) { return ADW_EXPANDER_ROW(object); }
+static inline GtkToggleButton *es_toggle(gpointer object) { return GTK_TOGGLE_BUTTON(object); }
+static inline GtkCheckButton *es_check(gpointer object) { return GTK_CHECK_BUTTON(object); }
+static inline GtkProgressBar *es_progress(gpointer object) { return GTK_PROGRESS_BAR(object); }
+static inline GtkDropDown *es_drop_down(gpointer object) { return GTK_DROP_DOWN(object); }
+static inline GtkGrid *es_grid(gpointer object) { return GTK_GRID(object); }
+static inline GtkImage *es_image(gpointer object) { return GTK_IMAGE(object); }
+static inline GtkPicture *es_picture(gpointer object) { return GTK_PICTURE(object); }
+/// Typing in the open list finds an entry.
+static inline void es_combo_searches(gpointer row) {
+    adw_combo_row_set_expression(ADW_COMBO_ROW(row), gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string"));
+    adw_combo_row_set_search_match_mode(ADW_COMBO_ROW(row), GTK_STRING_FILTER_MATCH_MODE_SUBSTRING);
+    adw_combo_row_set_enable_search(ADW_COMBO_ROW(row), TRUE);
+}
+static inline void es_clamp_width(gpointer clamp, int width) { adw_clamp_set_maximum_size(ADW_CLAMP(clamp), width); }
+static inline void es_show_folder(gpointer window, const char *path) {
+    GFile *file = g_file_new_for_path(path);
+    GtkFileLauncher *launcher = gtk_file_launcher_new(file);
+    gtk_file_launcher_open_containing_folder(launcher, GTK_WINDOW(window), NULL, NULL, NULL);
+    g_object_unref(launcher);
+    g_object_unref(file);
+}
+
+// A device's picture: its frame with the screen in it.
+
+/// NULL if it cannot be decoded.
+static inline GdkTexture *es_texture_load(const char *path) { return gdk_texture_new_from_filename(path, NULL); }
+static inline GdkTexture *es_texture_decode(const void *bytes, gsize size) {
+    GBytes *data = g_bytes_new(bytes, size);
+    GdkTexture *texture = gdk_texture_new_from_bytes(data, NULL);
+    g_bytes_unref(data);
+    return texture;
+}
+/// Premultiplied RGBA8, four bytes a pixel, without gaps between the rows.
+static inline void es_texture_pixels(GdkTexture *texture, guint8 *pixels) {
+    GdkTextureDownloader *downloader = gdk_texture_downloader_new(texture);
+    gdk_texture_downloader_set_format(downloader, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
+    gdk_texture_downloader_download_into(downloader, pixels, (gsize)gdk_texture_get_width(texture) * 4);
+    gdk_texture_downloader_free(downloader);
+}
+static inline GdkTexture *es_texture_new(const guint8 *pixels, int width, int height) {
+    GBytes *data = g_bytes_new(pixels, (gsize)width * height * 4);
+    GdkTexture *texture = gdk_memory_texture_new(width, height, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED, data, (gsize)width * 4);
+    g_bytes_unref(data);
+    return texture;
+}
+
+/// The device as it is held, `turns` quarters counterclockwise; `screen` is upright for whoever looks, or NULL when it
+/// is dark. `clip` is opaque where the screen shows. With `within`, the picture is made to fit into that.
+static inline GdkPaintable *es_device_paintable(GdkTexture *frame, GdkTexture *clip, double width, double height,
+                                                double x, double y, double w, double h, GdkTexture *screen, int turns,
+                                                const graphene_size_t *within) {
+    // Not for the video: every picture would need its smaller copies made.
+    GskScalingFilter filter = within ? GSK_SCALING_FILTER_TRILINEAR : GSK_SCALING_FILTER_LINEAR;
+    GtkSnapshot *snapshot = gtk_snapshot_new();
+    gboolean sideways = turns % 2 != 0;
+    graphene_size_t size = GRAPHENE_SIZE_INIT((float)(sideways ? height : width), (float)(sideways ? width : height));
+    graphene_size_t full = size;
+    if (within) {
+        float scale = MIN(within->width / size.width, within->height / size.height);
+        gtk_snapshot_scale(snapshot, scale, scale);
+        size = GRAPHENE_SIZE_INIT(size.width * scale, size.height * scale);
+    }
+    gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(full.width / 2, full.height / 2));
+    gtk_snapshot_rotate(snapshot, -90.0f * turns);
+    gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT((float)(-width / 2), (float)(-height / 2)));
+
+    graphene_rect_t display = GRAPHENE_RECT_INIT((float)x, (float)y, (float)w, (float)h);
+    gtk_snapshot_push_mask(snapshot, GSK_MASK_MODE_ALPHA);
+    gtk_snapshot_append_scaled_texture(snapshot, clip, GSK_SCALING_FILTER_TRILINEAR, &display);
+    gtk_snapshot_pop(snapshot);
+    gtk_snapshot_append_color(snapshot, &(GdkRGBA){ 0.04f, 0.04f, 0.04f, 1 }, &display);
+    if (screen) {
+        gtk_snapshot_save(snapshot);
+        gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT((float)(x + w / 2), (float)(y + h / 2)));
+        gtk_snapshot_rotate(snapshot, 90.0f * turns);
+        float across = (float)(sideways ? h : w), down = (float)(sideways ? w : h);
+        gtk_snapshot_append_scaled_texture(snapshot, screen, filter, &GRAPHENE_RECT_INIT(-across / 2, -down / 2, across, down));
+        gtk_snapshot_restore(snapshot);
+    }
+    gtk_snapshot_pop(snapshot);
+    gtk_snapshot_append_scaled_texture(snapshot, frame, GSK_SCALING_FILTER_TRILINEAR, &GRAPHENE_RECT_INIT(0, 0, (float)width, (float)height));
+    return gtk_snapshot_free_to_paintable(snapshot, &size);
+}
+static inline GtkSearchEntry *es_search(gpointer object) { return GTK_SEARCH_ENTRY(object); }
+/// The icon and text of a button, put there when first asked for.
+static inline AdwButtonContent *es_button_content(gpointer button) {
+    GtkWidget *content = gtk_button_get_child(GTK_BUTTON(button));
+    if (!content) gtk_button_set_child(GTK_BUTTON(button), content = adw_button_content_new());
+    return ADW_BUTTON_CONTENT(content);
+}
+static inline void es_status_page_set(gpointer page, const char *icon, const char *title, const char *text, GtkWidget *child) {
+    adw_status_page_set_icon_name(ADW_STATUS_PAGE(page), icon);
+    adw_status_page_set_title(ADW_STATUS_PAGE(page), title);
+    char *escaped = g_markup_escape_text(text, -1);
+    adw_status_page_set_description(ADW_STATUS_PAGE(page), escaped);
+    g_free(escaped);
+    if (child) adw_status_page_set_child(ADW_STATUS_PAGE(page), child);
+}
+
+static inline void es_picture_paint(gpointer picture, GdkPaintable *paintable) { gtk_picture_set_paintable(GTK_PICTURE(picture), paintable); }
+/// For GStreamer's objects too, whose headers are not needed.
+static inline void es_set_string(gpointer object, const char *name, const char *value) { g_object_set(object, name, value, NULL); }
+static inline void es_add_css(const char *css) {
+    GtkCssProvider *provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(provider, css);
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+}
+/// A button that opens `child` in a popover, which is returned in `popover`.
+static inline GtkWidget *es_popover_button(const char *icon, const char *tooltip, GtkWidget *child, GtkWidget **popover) {
+    GtkWidget *button = gtk_menu_button_new();
+    *popover = gtk_popover_new();
+    gtk_popover_set_child(GTK_POPOVER(*popover), child);
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(button), icon);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), *popover);
+    gtk_widget_set_tooltip_text(button, tooltip);
+    return button;
+}
+static inline GtkRange *es_range(gpointer object) { return GTK_RANGE(object); }
+static inline GtkPopover *es_popover(gpointer object) { return GTK_POPOVER(object); }
+static inline GtkTextView *es_text_view(gpointer object) { return GTK_TEXT_VIEW(object); }
+static inline char *es_text_view_text(gpointer view) {
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    return gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+}
+static inline gpointer es_clipboard(GtkWidget *widget) { return gtk_widget_get_clipboard(widget); }
+
+typedef void (*EsFilesCallback)(const char *const *paths, gpointer data);
+typedef struct { EsFilesCallback callback; gpointer data; } EsFiles;
+static inline void es_files_chosen(GObject *dialog, GAsyncResult *result, gpointer data) {
+    EsFiles *files = (EsFiles *)data;
+    GListModel *list = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(dialog), result, NULL);
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; list && i < g_list_model_get_n_items(list); i++) {
+        GFile *file = G_FILE(g_list_model_get_item(list, i));
+        char *path = g_file_get_path(file);
+        if (path) g_ptr_array_add(paths, path);
+        g_object_unref(file);
+    }
+    if (list) g_object_unref(list);
+    g_ptr_array_add(paths, NULL);
+    files->callback((const char *const *)paths->pdata, files->data);
+    g_ptr_array_unref(paths);
+    g_free(files);
+}
+/// Always calls back, without paths when none was chosen.
+static inline void es_choose_files(gpointer window, const char *title, const char *accept, EsFilesCallback callback, gpointer data) {
+    EsFiles *files = g_new(EsFiles, 1);
+    files->callback = callback;
+    files->data = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, title);
+    gtk_file_dialog_set_accept_label(dialog, accept);
+    gtk_file_dialog_open_multiple(dialog, GTK_WINDOW(window), NULL, es_files_chosen, files);
+    g_object_unref(dialog);
+}
+static inline void es_folder_chosen(GObject *dialog, GAsyncResult *result, gpointer data) {
+    EsFiles *files = (EsFiles *)data;
+    GFile *file = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(dialog), result, NULL);
+    char *path = file ? g_file_get_path(file) : NULL;
+    const char *paths[] = { path, NULL };
+    files->callback(paths, files->data);
+    g_free(path);
+    if (file) g_object_unref(file);
+    g_free(files);
+}
+/// The same for one folder.
+static inline void es_choose_folder(gpointer window, const char *title, EsFilesCallback callback, gpointer data) {
+    EsFiles *files = g_new(EsFiles, 1);
+    files->callback = callback;
+    files->data = data;
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, title);
+    gtk_file_dialog_select_folder(dialog, GTK_WINDOW(window), NULL, es_folder_chosen, files);
+    g_object_unref(dialog);
+}
+
+// A window without a frame or a background, whose parts are placed by hand.
+
+typedef void (*EsPlace)(GtkWidget *child, int width, int height, GdkRectangle *place, gpointer data);
+typedef void (*EsPointer)(double x, double y, gboolean inside, gpointer data);
+
+static inline gboolean es_place_child(GtkOverlay *overlay, GtkWidget *child, GdkRectangle *place, gpointer data) {
+    EsPlace callback = (EsPlace)g_object_get_data(G_OBJECT(overlay), "es-place");
+    callback(child, gtk_widget_get_width(GTK_WIDGET(overlay)), gtk_widget_get_height(GTK_WIDGET(overlay)), place, data);
+    // GTK complains about nothing at all, as while the device is not known yet.
+    place->width = MAX(place->width, 1);
+    place->height = MAX(place->height, 1);
+    return TRUE;
+}
+/// `callback` says where each child goes; the first one fills everything and gives the least size.
+static inline void es_overlay_place(gpointer overlay, EsPlace callback, gpointer data) {
+    g_object_set_data(G_OBJECT(overlay), "es-place", (gpointer)callback);
+    g_signal_connect(overlay, "get-child-position", G_CALLBACK(es_place_child), data);
+}
+static inline void es_overlay_add(gpointer overlay, GtkWidget *child) { gtk_overlay_add_overlay(GTK_OVERLAY(overlay), child); }
+
+static inline void es_pointer_in(GtkEventControllerMotion *motion, double x, double y, gpointer data) {
+    ((EsPointer)g_object_get_data(G_OBJECT(motion), "es-pointer"))(x, y, TRUE, data);
+}
+static inline void es_pointer_out(GtkEventControllerMotion *motion, gpointer data) {
+    ((EsPointer)g_object_get_data(G_OBJECT(motion), "es-pointer"))(0, 0, FALSE, data);
+}
+static inline void es_on_pointer(GtkWidget *widget, EsPointer callback, gpointer data) {
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    gtk_event_controller_set_propagation_phase(motion, GTK_PHASE_CAPTURE);
+    g_object_set_data(G_OBJECT(motion), "es-pointer", (gpointer)callback);
+    g_signal_connect(motion, "enter", G_CALLBACK(es_pointer_in), data);
+    g_signal_connect(motion, "motion", G_CALLBACK(es_pointer_in), data);
+    g_signal_connect(motion, "leave", G_CALLBACK(es_pointer_out), data);
+    gtk_widget_add_controller(widget, motion);
+}
+
+/// Everywhere else clicks go to what is behind the window.
+static inline void es_take_input(GtkWidget *window, const GdkRectangle *places, int count) {
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+    if (!surface) return;
+    double x = 0, y = 0;
+    gtk_native_get_surface_transform(GTK_NATIVE(window), &x, &y);
+    cairo_region_t *region = cairo_region_create_rectangles(places, count);
+    cairo_region_translate(region, (int)x, (int)y);
+    gdk_surface_set_input_region(surface, region);
+    cairo_region_destroy(region);
+}
+
+/// Hands a drag to the desktop, which moves the window, or resizes it at `edge` unless that is negative.
+static inline void es_hand_over(GtkGesture *drag, int edge) {
+    GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(drag));
+    GtkNative *native = gtk_widget_get_native(widget);
+    GdkSurface *surface = gtk_native_get_surface(native);
+    double x = 0, y = 0, left = 0, top = 0;
+    gtk_gesture_drag_get_start_point(GTK_GESTURE_DRAG(drag), &x, &y);
+    graphene_point_t place = GRAPHENE_POINT_INIT((float)x, (float)y);
+    if (!gtk_widget_compute_point(widget, GTK_WIDGET(native), &place, &place) || !GDK_IS_TOPLEVEL(surface)) return;
+    gtk_native_get_surface_transform(native, &left, &top);
+    GdkDevice *device = gtk_gesture_get_device(drag);
+    int button = (int)gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(drag));
+    guint32 time = gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(drag));
+    if (edge < 0) gdk_toplevel_begin_move(GDK_TOPLEVEL(surface), device, button, place.x + left, place.y + top, time);
+    else gdk_toplevel_begin_resize(GDK_TOPLEVEL(surface), (GdkSurfaceEdge)edge, device, button, place.x + left, place.y + top, time);
+    // The desktop has the pointer now; the button's release does not come here.
+    gtk_event_controller_reset(GTK_EVENT_CONTROLLER(drag));
+}
+/// Moves the window with the drag `es_watch_input` is following on the widget.
+static inline void es_move_window(GtkWidget *widget) { es_hand_over(GTK_GESTURE(g_object_get_data(G_OBJECT(widget), "es-drag")), -1); }
+
+static inline void es_mover_dragged(GtkGestureDrag *drag, double x, double y, gpointer data) {
+    if (x * x + y * y > 16) es_hand_over(GTK_GESTURE(drag), -1);
+}
+/// Dragging the widget, but not the buttons on it, moves the window.
+static inline void es_drag_moves(GtkWidget *widget) {
+    GtkGesture *drag = gtk_gesture_drag_new();
+    g_signal_connect(drag, "drag-update", G_CALLBACK(es_mover_dragged), NULL);
+    gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(drag));
+}
+
+static inline void es_corner_pressed(GtkGestureDrag *drag, double x, double y, gpointer data) {
+    int edge = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(drag), "es-edge"));
+    ((void (*)(int, gpointer))g_object_get_data(G_OBJECT(drag), "es-begun"))(edge, data);
+    es_hand_over(GTK_GESTURE(drag), edge);
+}
+/// Something unseen that resizes the window from a corner; `begun` is told so with the corner.
+static inline GtkWidget *es_corner_new(GdkSurfaceEdge edge, const char *cursor, void (*begun)(int edge, gpointer data), gpointer data) {
+    GtkWidget *corner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_cursor_from_name(corner, cursor);
+    GtkGesture *drag = gtk_gesture_drag_new();
+    g_object_set_data(G_OBJECT(drag), "es-edge", GINT_TO_POINTER((int)edge));
+    g_object_set_data(G_OBJECT(drag), "es-begun", (gpointer)begun);
+    g_signal_connect(drag, "drag-begin", G_CALLBACK(es_corner_pressed), data);
+    gtk_widget_add_controller(corner, GTK_EVENT_CONTROLLER(drag));
+    return corner;
+}
+
+/// The window's buttons on the side the desktop has them, without the one that maximizes: a device has no use for it.
+static inline void es_controls_layout(GtkSettings *settings, GParamSpec *property, gpointer controls) {
+    char *layout = NULL;
+    g_object_get(settings, "gtk-decoration-layout", &layout, NULL);
+    char **sides = g_strsplit(layout ? layout : ":minimize,close", ":", 2);
+    GString *kept = g_string_new("");
+    for (int side = 0; side < 2; side++) {
+        if (side) g_string_append_c(kept, ':');
+        if (!sides[0] || (side && !sides[1])) continue;
+        char **names = g_strsplit(sides[side], ",", -1);
+        gboolean any = FALSE;
+        for (char **name = names; *name; name++) {
+            if (strcmp(*name, "minimize") && strcmp(*name, "close")) continue;
+            if (any) g_string_append_c(kept, ',');
+            g_string_append(kept, *name);
+            any = TRUE;
+        }
+        g_strfreev(names);
+    }
+    gtk_window_controls_set_decoration_layout(GTK_WINDOW_CONTROLS(controls), kept->str);
+    g_string_free(kept, TRUE);
+    g_strfreev(sides);
+    g_free(layout);
+}
+static inline GtkWidget *es_controls_new(GtkPackType side) {
+    GtkWidget *controls = gtk_window_controls_new(side);
+    GtkSettings *settings = gtk_settings_get_default();
+    g_signal_connect_object(settings, "notify::gtk-decoration-layout", G_CALLBACK(es_controls_layout), controls, 0);
+    es_controls_layout(settings, NULL, controls);
+    return controls;
+}
+
+/// Shapes the icon theme does not have, in the colour of the text around them.
+static inline void es_glyph_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer kind) {
+    GdkRGBA colour;
+    gtk_widget_get_color(GTK_WIDGET(area), &colour);
+    gdk_cairo_set_source_rgba(cr, &colour);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_translate(cr, width / 2.0, height / 2.0);
+    switch (GPOINTER_TO_INT(kind)) {
+    case 0:  // back
+        cairo_move_to(cr, 4, -6); cairo_line_to(cr, -6, 0); cairo_line_to(cr, 4, 6); cairo_close_path(cr);
+        break;
+    case 1:  // home
+        cairo_arc(cr, 0, 0, 6.25, 0, 2 * G_PI);
+        break;
+    case 2:  // recent apps
+        cairo_rectangle(cr, -5.75, -5.75, 11.5, 11.5);
+        break;
+    case 3:  // unfolded
+        cairo_rectangle(cr, -7.25, -5.75, 14.5, 11.5);
+        cairo_move_to(cr, 0, -5.75); cairo_line_to(cr, 0, 5.75);
+        break;
+    case 4:  // folded
+        cairo_rectangle(cr, -4, -6.25, 8, 12.5);
+        break;
+    default:  // half open
+        cairo_move_to(cr, 0, -4); cairo_line_to(cr, -7, -6.5); cairo_line_to(cr, -7, 4); cairo_line_to(cr, 0, 6.5);
+        cairo_line_to(cr, 7, 4); cairo_line_to(cr, 7, -6.5); cairo_close_path(cr);
+        cairo_move_to(cr, 0, -4); cairo_line_to(cr, 0, 6.5);
+    }
+    cairo_stroke(cr);
+}
+static inline GtkWidget *es_glyph_new(int kind) {
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 18);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 18);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), es_glyph_draw, GINT_TO_POINTER(kind), NULL);
+    return area;
+}

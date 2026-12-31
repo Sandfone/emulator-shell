@@ -571,10 +571,24 @@ Nothing is installed on it.
 
 ## Linux
 
-The Linux app is in the same Swift package as the Mac's: the protocol between computers, pairing, AVDs and adb are the
-same code, and the windows are written anew with GTK 4 and libadwaita, in `Sources/EmulatorShell/Linux`. So far
-it manages the emulators of this and of other computers, finds and pairs with them, connects adb, and shows and controls
-them in windows. It has no sound, editing, wiping, physical devices or SDK installer yet. Tested on Ubuntu 26.04 (x86_64).
+The Linux app is in the same Swift package as the Mac's: the protocol between computers, pairing, AVDs, adb and the SDK
+installer are the same code, and the windows are written anew with GTK 4 and libadwaita, in
+`Sources/EmulatorShell/Linux`. Tested on Ubuntu 26.04 (x86_64).
+
+- **Emulators** of this and of other computers: create, edit, duplicate, wipe, delete, start, cold boot and stop, and
+  download or remove system images.
+- **Device windows** as on the Mac: only the device, with the desktop around it. The title bar shows while the pointer
+  is near the device's top, the button pill is below it, and a foldable has its postures at its right. The frame, the
+  title bar and the pill move the window, a corner of the device resizes it, and clicks beside the device go to the
+  window behind.
+- In them the device's frame, or a plain one if neither the SDK nor an installed Android Studio has artwork for it: screenshots, recordings to an MP4
+  with sound, sound, clipboard in both directions, turning and folding, and a panel with location, network, battery,
+  calls and texts, fingerprint, microphone, brightness, snapshots and posture.
+- **Physical devices** over USB and Wi-Fi, paired with a QR code or a pairing code.
+- **Android SDK**: installs one if there is none, or chooses among several.
+
+Not there: the [SDK forwarder](#using-it-from-android-studio-flutter-and-the-command-line) that has Android Studio and Flutter open
+devices in this app, and the command line tool.
 
 To install it, download `EmulatorShell-<version>-amd64.deb`, run this in its folder, and open Emulator Shell from the
 list of apps. `sudo apt remove emulator-shell` removes it and leaves the emulators and settings.
@@ -606,8 +620,16 @@ swift run EmulatorShell
   the middle one home, and dragging with Ctrl held pinches. The keyboard types, and Ctrl+V pastes the computer's
   clipboard. An APK dropped on the window is installed, any other file goes to Downloads. Closing the window leaves the
   emulator running.
-- Video is decoded by the system's GStreamer, loaded as the app runs. Desktop Ubuntu usually has it; otherwise
-  `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-bad gstreamer1.0-libav`.
+- The desktop moves and resizes the windows, as no app may under Wayland, so there is no snapping to a size. The empty
+  room above the device lets the pointer through, so the title bar is brought up from the device's top. It has the
+  window buttons where the desktop puts them, without the one that maximizes.
+- Video, sound and recordings go through the system's GStreamer, loaded as the app runs. The package brings it along;
+  otherwise `sudo apt install gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav`.
+- Screenshots go to the Pictures folder and recordings to Videos.
+- A phone on USB that shows as having no permission needs a rule for its maker:
+  `sudo apt install android-sdk-platform-tools-common`, then plug it in again. Its page says so too.
+- The SDK is installed to `~/Android/Sdk`, with `curl` and `unzip`. Its tools need Java 17 or later:
+  `sudo apt install openjdk-21-jre-headless`.
 - Without an X display (XWayland's counts) emulators are rendered in software, as they hang at start with the GPU.
 
 ## Windows

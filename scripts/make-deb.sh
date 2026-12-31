@@ -63,15 +63,16 @@ Maintainer: Emulator Shell <noreply@example.com>
 Section: devel
 Priority: optional
 Installed-Size: $(du -k -s --exclude=DEBIAN "$stage" | cut -f1)
-Depends: $libraries, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-bad, gstreamer1.0-libav
-Recommends: avahi-daemon
-Description: Android emulators on this and other computers
+Depends: $libraries, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, curl, unzip
+Recommends: avahi-daemon, gstreamer1.0-plugins-ugly
+Description: Android emulators and phones, on this and other computers
  Runs the Android SDK's emulators in windows of their own, and those of other
  computers with Emulator Shell on the network: finds them, pairs with them,
- creates, starts and stops their emulators, and connects adb to them.
+ creates, starts and stops their emulators, and connects adb to them. Shows
+ and controls Android phones over USB and Wi-Fi.
  .
  The Android SDK is not included; it is looked for in ANDROID_HOME and
- ~/Android/Sdk.
+ ~/Android/Sdk, and can be installed from the app.
 CONTROL
 rm -f "$deb"
 dpkg-deb --root-owner-group --build "$stage" "$deb" > /dev/null

@@ -5,14 +5,24 @@ import Foundation
 final class VideoFrame: @unchecked Sendable {
     let texture: OpaquePointer
     let width: Int, height: Int
+    /// The same picture as GStreamer knows it, for recording.
+    let bytes: OpaquePointer
+    let caps: String
 
-    init(texture: OpaquePointer, width: Int, height: Int) {
+    /// Takes the texture and the bytes over.
+    init(texture: OpaquePointer, bytes: OpaquePointer, width: Int, height: Int, colorimetry: String) {
         self.texture = texture
+        self.bytes = bytes
         self.width = width
         self.height = height
+        caps = "video/x-raw,format=I420,width=\(width),height=\(height),framerate=0/1,pixel-aspect-ratio=1/1"
+            + (colorimetry.isEmpty ? "" : ",colorimetry=(string)\(colorimetry)")
     }
 
-    deinit { g_object_unref(UnsafeMutableRawPointer(texture)) }
+    deinit {
+        g_object_unref(UnsafeMutableRawPointer(texture))
+        g_bytes_unref(bytes)
+    }
 }
 
 typealias ScrcpyFrame = VideoFrame
@@ -25,7 +35,7 @@ struct HostClockMapper {
 
 /// The few functions of GStreamer needed, looked up in the libraries as the app runs: every desktop has them, so
 /// building needs no headers and a computer without them can still manage emulators.
-private struct GStreamer: @unchecked Sendable {
+struct GStreamer: @unchecked Sendable {
     typealias Object = UnsafeMutableRawPointer
 
     let launch: @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<UnsafeMutablePointer<GError>?>?) -> Object?
@@ -43,6 +53,36 @@ private struct GStreamer: @unchecked Sendable {
     let size: @convention(c) (Object) -> Int
     let copy: @convention(c) (Object, Int, UnsafeMutableRawPointer, Int) -> Int
     let release: @convention(c) (Object) -> Void
+    /// Shares the bytes.
+    let wrap: @convention(c) (OpaquePointer) -> Object?
+    let setCaps: @convention(c) (Object, Object) -> Void
+    let parseCaps: @convention(c) (UnsafePointer<CChar>) -> Object?
+    let end: @convention(c) (Object) -> Int32
+    let bus: @convention(c) (Object) -> Object?
+    /// The next message of these types, waited for so many nanoseconds.
+    let message: @convention(c) (Object, UInt64, UInt32) -> Object?
+    /// What a message says; nothing for one that the end was reached.
+    let content: @convention(c) (Object) -> Object?
+    let findFactory: @convention(c) (UnsafePointer<CChar>) -> Object?
+
+    func has(_ element: String) -> Bool {
+        guard let factory = findFactory(element) else { return false }
+        g_object_unref(factory)
+        return true
+    }
+
+    /// A pipeline from its description, not yet running.
+    func pipeline(_ description: String) throws -> Object {
+        var error: UnsafeMutablePointer<GError>?
+        let pipeline = launch(description, &error)
+        guard let error else {
+            guard let pipeline else { throw ShellError("GStreamer 没有启动。") }
+            return pipeline
+        }
+        defer { g_error_free(error) }
+        if let pipeline { g_object_unref(pipeline) }
+        throw ShellError(String(cString: error.pointee.message))
+    }
 
     static let shared = Result { try GStreamer() }
 
@@ -68,6 +108,14 @@ private struct GStreamer: @unchecked Sendable {
         size = try find("gst_buffer_get_size")
         copy = try find("gst_buffer_extract")
         release = try find("gst_mini_object_unref")
+        wrap = try find("gst_buffer_new_wrapped_bytes")
+        setCaps = try find("gst_app_src_set_caps")
+        parseCaps = try find("gst_caps_from_string")
+        end = try find("gst_app_src_end_of_stream")
+        bus = try find("gst_element_get_bus")
+        message = try find("gst_bus_timed_pop_filtered")
+        content = try find("gst_message_get_structure")
+        findFactory = try find("gst_element_factory_find")
         let start: @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void = try find("gst_init")
         start(nil, nil)
     }
@@ -97,15 +145,12 @@ final class H264Decoder {
             appsrc name=in is-live=true format=time do-timestamp=true caps="video/x-h264,stream-format=byte-stream,alignment=au" \
             ! h264parse ! avdec_h264 thread-type=slice ! video/x-raw,format=I420 ! appsink name=out sync=false max-buffers=3 drop=true
             """
-        var error: UnsafeMutablePointer<GError>?
-        let pipeline = gst.launch(description, &error)
-        if let error {
-            Log.error("no H.264 decoder: \(String(cString: error.pointee.message))")
-            g_error_free(error)
-            if let pipeline { g_object_unref(pipeline) }
+        let pipeline: GStreamer.Object
+        do { pipeline = try gst.pipeline(description) } catch {
+            Log.error("no H.264 decoder: \(error)")
             throw ShellError("缺少 H.264 解码器。请安装 gstreamer1.0-plugins-bad 和 gstreamer1.0-libav。")
         }
-        guard let pipeline, let source = gst.element(pipeline, "in"), let sink = gst.element(pipeline, "out") else {
+        guard let source = gst.element(pipeline, "in"), let sink = gst.element(pipeline, "out") else {
             throw ShellError("无法启动视频解码器。")
         }
         self.pipeline = pipeline
@@ -159,10 +204,11 @@ final class H264Decoder {
         }
         _ = gst.copy(buffer, 0, bytes, size)
         let colours = gst.string(format, "colorimetry").map { String(cString: $0) } ?? ""
-        guard let texture = es_i420_texture(bytes, gsize(size), width, height, gsize(luma), gsize(chroma), gsize(luma * lines),
+        var kept: OpaquePointer?
+        guard let texture = es_i420_texture(bytes, gsize(size), &kept, width, height, gsize(luma), gsize(chroma), gsize(luma * lines),
                                             gsize(luma * lines + chroma * lines / 2), Self.matrix(colours), colours.hasPrefix("1:") ? 1 : 0)
-        else { return nil }
-        return VideoFrame(texture: texture, width: Int(width), height: Int(height))
+        else { kept.map { g_bytes_unref($0) }; return nil }
+        return VideoFrame(texture: texture, bytes: kept!, width: Int(width), height: Int(height), colorimetry: colours)
     }
 
     /// How the planes make up colours, as ITU-T H.273 numbers it, from GStreamer's "bt709" or "range:matrix:transfer:primaries".

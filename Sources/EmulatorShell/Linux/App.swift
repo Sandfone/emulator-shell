@@ -27,6 +27,7 @@ final class App {
 
     private func activate() {
         if let window { return window.present() }
+        es_add_css(MorePanel.css)
         let manager = DeviceManager()
         let window = MainWindow(application: application, manager: manager)
         self.manager = manager
@@ -35,5 +36,8 @@ final class App {
         window.present()
     }
 
-    func quit() { g_application_quit(es_application(application)) }
+    func quit() {
+        window?.finishRecordings()
+        g_application_quit(es_application(application))
+    }
 }
